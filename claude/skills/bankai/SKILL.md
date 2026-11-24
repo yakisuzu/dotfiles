@@ -24,6 +24,7 @@ allowed-tools: Bash(claude-task *)
    - **要確認**: running なのに session が終了済み。`claude-task show` の log と prs (`gh pr view` で merge 済みか) を見て、完了していそうなら `done` を、途中なら `/hadou <n>` での再起動を提案する (勝手に done にしない)。PR merge 後に done せず session を閉じたケースが多く、`done` すると worktree / branch の片付けも走る
    - **inbox**: dir 未定のタスク。body から dir を推定し、一意なら `claude-task set <id> dir=<dir>` を実行してよい。曖昧なものはまとめて AskUserQuestion で確認
    - **タスク外 session**: ユーザーが手動で立てた session。追跡したそうなら `claude-task adopt <name> [title]` を提案
+   - **完了済みタスクの session**: タスクは閉じたが session が生きている。終了してよいものとして報告する (adopt は不要)
    - **ブロック中 / 起動可能**: 件数と先頭数件。起動可能なものは `/hadou <n> ...` の形で提案する (自分では起動しない)
    - **epic**: epic はユースケースごとの振り分け・進捗の親 session として起動するもの (成果物は作らない)。一覧の「親 session 未起動」は表示の誤りではない (通常タスクの「起動可能」= 着手可 とは別の意味)
      - `claude-task tree` で各 epic の子の進み具合と依存を見て、「epic『…』は分析が終わり、次は『…』が起動可能」の粒度で 1 行ずつ報告する

@@ -186,6 +186,17 @@ all_tasks_json() {
   if [ -e "${files[0]}" ]; then jq -s '.' "${files[@]}"; else echo '[]'; fi
 }
 
+# 閉じたタスクの session 索引 {<session_id>: {id, title, parent, status, priority}} (closed/by-session/<session_id> の中身が ID。priority は記録に無い古いものは 0)
+closed_sessions_json() {
+  local f id
+  for f in "$CLOSED_DIR"/by-session/*; do
+    [ -f "$f" ] || continue
+    id=$(cat "$f")
+    [ -f "$(closed_file "$id")" ] || continue
+    jq -c --arg s "$(basename "$f")" '{key: $s, value: {id, title, parent, status, priority: (.priority // 0)}}' "$(closed_file "$id")"
+  done | jq -s 'from_entries'
+}
+
 live_sessions_json() {
   local files=("$SESSIONS_DIR"/*.json)
   if [ -e "${files[0]}" ]; then
@@ -263,8 +274,9 @@ repo_map_json() {
 #   {tasks: [...], untracked: [...]}
 # 引数に dir を渡すと repo 名はその dir だけ求める (git をタスク・session の dir ごとに呼ぶのが遅いため。line / statusline 用)
 enriched_json() {
-  local only_dir="${1:-}" tasks live gmap rmap
+  local only_dir="${1:-}" tasks live gmap rmap cmap
   tasks=$(all_tasks_json)
+  cmap=$(closed_sessions_json)
   live=$(live_sessions_json)
   gmap=$(group_map_json)
   if [ -n "$only_dir" ]; then
@@ -275,8 +287,9 @@ enriched_json() {
   # 件数が増えると引数長 (ARG_MAX) を超えるため、大きな JSON は --slurpfile (配列で包まれる) で渡す
   jq -n --slurpfile tasks_f <(printf '%s' "$tasks") --slurpfile live_f <(printf '%s' "$live") \
     --slurpfile gmap_f <(printf '%s' "$gmap") --slurpfile rmap_f <(printf '%s' "$rmap") \
+    --slurpfile cmap_f <(printf '%s' "$cmap") \
     --arg home "$HOME" --arg self "${CLAUDE_CODE_SESSION_ID:-}" --arg today "$(today)" "$JQ_NORM"'
-    $live_f[0] as $live | $gmap_f[0] as $gmap | $rmap_f[0] as $rmap
+    $live_f[0] as $live | $gmap_f[0] as $gmap | $rmap_f[0] as $rmap | $cmap_f[0] as $cmap
     | def expand: if startswith("~/") then $home + .[1:] elif . == "~" then $home else . end;
     def group_of: (expand) as $d
       | [$gmap[] | . as $m | select(($d | endswith("/" + $m.pattern)) or ($d | contains("/" + $m.pattern + "/")))]
@@ -320,8 +333,11 @@ enriched_json() {
     | {
         today: $today,
         tasks: $all,
-        untracked: [$live[] | select(.sessionId as $i | ($linked | index($i)) == null and $i != $self)
-                    | . + {repo: ($rmap[.cwd] // ""), group: (.cwd | group_of)}]
+        # タスク外 = 未完了タスクにも閉じたタスクにも紐付かない live session。閉じたタスクの session は finished に分ける
+        untracked: [$live[] | select(.sessionId as $i | ($linked | index($i)) == null and (($cmap[$i] // {}).id // "") == "" and $i != $self)
+                    | . + {repo: ($rmap[.cwd] // ""), group: (.cwd | group_of)}],
+        finished: [$live[] | select(.sessionId as $i | ($linked | index($i)) == null and (($cmap[$i] // {}).id // "") != "" and $i != $self)
+                    | . + {task: $cmap[.sessionId].id, task_title: $cmap[.sessionId].title, parent: $cmap[.sessionId].parent, priority: $cmap[.sessionId].priority, closed_status: $cmap[.sessionId].status, repo: ($rmap[.cwd] // ""), group: (.cwd | group_of)}]
       }'
 }
 
@@ -608,7 +624,7 @@ cleanup_merged() {
 close_task() {
   local id="$1" to="$2" sid
   mkdir -p "$CLOSED_DIR/by-session"
-  jq "$JQ_NORM"'norm | {id, title, type, status: $to, parent, blocked_by, prs, session_id, session_name, dir, closed: $now}' \
+  jq "$JQ_NORM"'norm | {id, title, type, status: $to, parent, priority, blocked_by, prs, session_id, session_name, dir, closed: $now}' \
     --arg to "$to" --arg now "$(now)" "$(task_file "$id")" >"$(closed_file "$id")"
   sid=$(jq -r .session_id "$(closed_file "$id")")
   [ -z "$sid" ] || echo "$id" >"$CLOSED_DIR/by-session/$sid"
@@ -783,12 +799,13 @@ table_view() {
     def cell: tostring | gsub("\\|"; "\\|") | gsub("\n"; " ");
     (.tasks | map({key: .id, value: .title}) | from_entries) as $titles
     | ([.tasks[] | . + {st: state($titles)}] | sort_by(.st[0], .priority, .created)) as $rows
-    | if ($rows | length) == 0 and (.untracked | length) == 0 then "(タスクなし)"
+    | if ($rows | length) == 0 and (.untracked | length) == 0 and (.finished | length) == 0 then "(タスクなし)"
       else
         "| タスク | 優先度 | 種別 | session | 概要 | 状態 |",
         "|---|---|---|---|---|---|",
         ($rows[] | "| \(.id) | \(.priority | plabel) | \(.type | tlabel) | \(if .session_name != "" then .session_name else "-" end | cell) | \((.title + where + rel($titles)) | cell) | \(.st[1])\(if .st[2] != "" then " (" + .st[2] + ")" else "" end | cell) |"),
-        (.untracked[] | "| - | - | - | \(if .name != "" then .name else .sessionId[0:8] end | cell) | (タスク外)\(where | cell) | \(if .status == "idle" or .status == "waiting" then "返事待ち" else "実行中" end) |")
+        (.untracked[] | "| - | - | - | \(if .name != "" then .name else .sessionId[0:8] end | cell) | (タスク外)\(where | cell) | \(if .status == "idle" or .status == "waiting" then "返事待ち" else "実行中" end) |"),
+        (.finished[] | "| \(.task) | - | - | \(if .name != "" then .name else .sessionId[0:8] end | cell) | (完了済みの session)\(where | cell) | \(if .status == "idle" or .status == "waiting" then "返事待ち" else "実行中" end) |")
       end'
 }
 
@@ -887,6 +904,7 @@ cmd_ls() {
                  elif (.blocking | length) > 0 then "⛔ " + (.blocking | map("「" + ($titles[.] // .) + "」") | join("・")) + " 待ち"
                  elif .status == "waiting" and .waiting_on != "" then "📨 " + .waiting_on + " 待ち" else "" end)];
       def urow: ["-", "-", "-", (if .name != "" then .name else .sessionId[0:8] end), ("(タスク外)" + where), .status];
+      def frow: [.task, "-", "-", (if .name != "" then .name else .sessionId[0:8] end), ("(完了済みの session)" + where), .status];
     # 日付ゲート中のタスク ($h) は通常のセクションから外し、専用のセクションに出す (session が生きている running は通常どおり)
     .tasks as $all
     | [$all[] | select(gated | not)] as $t
@@ -907,6 +925,7 @@ cmd_ls() {
         ["保留中 (hold_until まで。催促しない)", ([$h[] | select(.gate == "hold")] | sort_by(.hold_until, .priority) | map(row))],
         ["完了", ([$t[] | select(.status == "done")] | map(row))],
         ["取り下げ", ([$t[] | select(.status == "dropped")] | map(row))],
+        ["完了済みタスクの session (終了してよい)", ([.finished[] | frow])],
         ["タスク外 session — claude-task adopt <name> で取り込み", ([.untracked[] | urow])]
       ]
     | map(select((.[1] | length) > 0)) as $sections

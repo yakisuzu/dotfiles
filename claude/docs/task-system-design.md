@@ -45,6 +45,7 @@
 ## 6. タスク外 session も追う
 
 - ユーザーが手で立てた session は `ls` の「タスク外 session」に導出表示し、`claude-task adopt` で running タスクとして取り込める。
+- 閉じた (done / drop) タスクに紐付く live session は「タスク外」ではなく「完了済みタスクの session」(`ls --json` の `finished`) に分けて出す。タスクは自分で閉じるのが正常なので、session だけが残った状態として扱う。closed の記録に残る parent / priority を `finished` に載せ、GUI は親が未完了の epic ならその子 (✔ 付き)、そうでなければ priority の段に戻す。どちらも分からない (古い記録で priority が無く親も閉じた) ものだけ専用の段に出す。
 - remote (claude.ai/code) session は local registry に現れないため、claude-task では追わない (PR 経由で claude-session-deps が追う)。
 
 ## 7. session との紐付け
@@ -101,7 +102,16 @@
 - **検査は 1 つだけ**: 分析の `done` は、result が 100 字を超えるのに URL も plan のファイル名 (`research-<topic>.md` 等) も含まなければ拒否する。書く場所の判断は LLM、書いたかの確認は script という分担。plan への自動追記 (topic の判断を script に持たせる)、他の種別への検査 (PR や返答が記録になる)、plan の中身の検査はしない。local のタスク管理なので完璧は狙わない。
 - **取り消せない**: 誤って done したタスクは戻せない (body と log は消える。title・依存・prs は closed に 7 日残る)。`set status=done` は拒否し、入口を `done` / `drop` に限る。
 
-## 12. 今後 (Phase 3)
+## 12. 一覧 GUI (bin/claude-task-gui)
+
+- `claude-task ls --json` を 3 秒ごとに読み直して表示するだけの SwiftUI アプリ。状態は持たない (導出する方針に揃える)。
+- ビルド: `bin/claude-task-gui/build.sh` (Command Line Tools の swiftc のみ。Xcode 不要)。`~/Applications/ClaudeTaskGUI.app` ができる。コードを変えたら再実行し、起動中なら終了してから開き直す。
+- 起動: `open ~/Applications/ClaudeTaskGUI.app` (Finder / Spotlight からも可)。自動起動は設定していない。
+- 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 / 保留)、2 層目は epic とタスクで、epic だけ子を開閉できる。区分は Slack 報告 (`ls --slack`) と同じ規則で、epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る。
+- 行のクリックで、生きた session の tmux pane へ移動する。session の無いタスクは ▶ で tmux に window を起動する (tmux に attach した端末が必要)。
+- `ls --json` の形を変えたら `main.swift` の Decodable も合わせる。
+
+## 13. 今後 (Phase 3)
 
 - claude-session-deps の graph にタスク層を足す。PR が merge されたらタスクを done 候補として表示する。
 - `.deps` の pr/remote 宣言をタスクの `blocked_by` に吸収する。
