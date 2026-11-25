@@ -171,6 +171,49 @@ func launchTask(_ id: String) -> String {
     return "起動: \(id) " + focusTmux(target)
 }
 
+/// 単独 session の作業ディレクトリ。~/.claude/CLAUDE.local.md の `- session_dir: <path>` (org 名を dotfiles に書かないため) を読み、無ければホーム。
+func sessionDir() -> String {
+    let home = NSHomeDirectory()
+    let text = (try? String(contentsOfFile: home + "/.claude/CLAUDE.local.md", encoding: .utf8)) ?? ""
+    for line in text.split(separator: "\n") where line.hasPrefix("- session_dir:") {
+        let v = line.dropFirst("- session_dir:".count).trimmingCharacters(in: .whitespaces)
+        if v.hasPrefix("~") { return home + v.dropFirst() }
+        if !v.isEmpty { return v }
+    }
+    return home
+}
+
+/// 指示を渡した単独の session を、最後に操作した tmux client の session に新しい window として起動する。
+/// 単発で終えるか、session 自体をタスク / epic にするかは、起動された session が指示の内容で決める。
+func launchSession(_ instruction: String) -> String {
+    let listed = tmux(["list-clients", "-F", "#{client_activity} #{session_name}"]).out
+    var best: (Int, String)?
+    for line in listed.split(separator: "\n") {
+        let f = line.split(separator: " ", maxSplits: 1).map(String.init)
+        if f.count == 2, (Int(f[0]) ?? 0) >= (best?.0 ?? -1) { best = (Int(f[0]) ?? 0, f[1]) }
+    }
+    guard let session = best?.1 else { return "tmux client が無い (tmux に attach した端末が必要)" }
+    let name = "s-" + String(Int(Date().timeIntervalSince1970) % 100000)
+    let prompt = """
+    次の指示を、この session で実行してください。作業ディレクトリは複数 repo の親なので、対象の repo は指示から判断して移動・参照する (決まらないときだけ聞き返す)。
+
+    指示:
+    \(instruction)
+
+    進め方は指示の内容で決める。確認は挟まず、合意が要る場面だけ聞き返す。
+    - 単発で済む (調査・質問への回答・軽い修正・タスクの移動や drop など): そのまま実行して終える。タスクにしない
+    - 追跡する価値がある (PR まで続く作業、日をまたぐ、後で見返す): この session 自体をタスクにする。`claude-task adopt \(name) <title>` で取り込み (title は日本語 10-30 字の名詞句。issue / PR 番号・repo 名は入れない)、`claude-task set T-<n> type=<work|analysis> dir=<repo の本体パス (~ 始まり)> priority=<1-4> customer=<名前|全体> body=<自己完結した依頼文>` で整える。work なら取り込み後に EnterWorktree (name: task-<n>) で worktree を切る。完了は種別ごとの手順 (work: PR 作成時に `claude-task set T-<n> prs=<owner/repo#N>`、analysis: `claude-task done T-<n> <結論>`)
+    - 複数の独立した作業に割れる: この session を epic として取り込み (type=epic、summary 必須)、子は `claude-task add --parent T-<n> --type <...> --dir <dir> --priority <1-4> --body <依頼文> -- <title>` で積む (順序があれば --blocked-by)。epic の session は振り分けと進捗の親で、自分では実装しない
+    - 優先度は 1 復旧 / 2 優先 / 3 目標 / 4 その他。迷ったら 4 (格上げはユーザーが決める)
+    - タスクファイルは直接編集せず、必ず claude-task 経由で読み書きする。積む前に `claude-task ls --all --json` で同じ内容の未完了タスクが無いか確認する
+    """
+    let cmd = "claude --name \(shq(name)) --model sonnet \(shq(prompt))"
+    let w = tmux(["new-window", "-d", "-P", "-F", "#{session_name}:#{window_id}.#{pane_id}", "-t", "=" + session + ":",
+                  "-n", name, "-c", sessionDir(), cmd])
+    guard w.ok else { return "tmux new-window に失敗" }
+    return "起動: \(name) " + focusTmux(w.out.trimmingCharacters(in: .whitespacesAndNewlines))
+}
+
 func raiseTerminalTab(tty: String) {
     let src = """
     tell application "Terminal"
@@ -315,6 +358,8 @@ final class Model: ObservableObject {
     @Published var query = ""
     @Published var expanded: [String: Bool] = [:]
     @Published var hoverId = ""
+    @Published var ordering = false   // @State は CLT 単体だと macro plugin が無くビルドできないので Model に持つ
+    @Published var orderText = ""
     @Published var showNoTmux = false { didSet { refresh() } }
     private var timer: Timer?
 
@@ -341,6 +386,13 @@ final class Model: ObservableObject {
                 if err.isEmpty { self.sections = secs }
                 self.error = err
             }
+        }
+    }
+
+    func order(_ text: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let m = launchSession(text)
+            DispatchQueue.main.async { self.message = m }
         }
     }
 
@@ -459,7 +511,11 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TextField("検索 (タイトル / session / repo / T-n)", text: $model.query).textFieldStyle(.roundedBorder).padding(8)
+            HStack(spacing: 6) {
+                TextField("検索 (タイトル / session / repo / T-n)", text: $model.query).textFieldStyle(.roundedBorder)
+                Button { model.ordering = true } label: { Image(systemName: "plus") }
+                    .help("指示を書いて単独の session を起動する (単発で終わる / 内容次第で session 自体がタスク・epic になる)")
+            }.padding(8)
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: []) {
@@ -496,6 +552,24 @@ struct ContentView: View {
         }
         .font(.system(.body, design: .monospaced))
         .frame(minWidth: 460, minHeight: 360)
+        .sheet(isPresented: $model.ordering) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("新しい session への指示").bold()
+                TextEditor(text: $model.orderText)
+                    .font(.system(.body, design: .monospaced)).frame(width: 440, height: 160)
+                    .border(Color.secondary.opacity(0.4))
+                Text("例: 〇〇 repo の△△を調べて / 請求画面の文言修正をして PR まで / T-12 を T-30 の子に移して").font(.caption).foregroundColor(.secondary)
+                HStack {
+                    Spacer()
+                    Button("キャンセル") { model.ordering = false }.keyboardShortcut(.cancelAction)
+                    Button("送る") {
+                        let t = model.orderText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !t.isEmpty { model.order(t); model.orderText = "" }
+                        model.ordering = false
+                    }.keyboardShortcut(.return, modifiers: .command)
+                }
+            }.padding(16)
+        }
     }
 }
 

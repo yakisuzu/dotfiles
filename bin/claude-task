@@ -64,6 +64,12 @@
 #   claude-task armed <id> [<job_id>]
 #                                    schedule の CronCreate 登録の記録と点検。引数なしで登録の経過日数と再登録の要否を出し、
 #                                    <job_id> を渡すと「いま登録した」と記録する (別 session の記録は未登録扱い)
+#   claude-task prs [--close] [<id>]
+#                                    未完了タスクの PR の状態を gh で取得して JSON で出す (チーム運用に依存しない事実だけ):
+#                                    タスクごとに {id, title, session_name, live, all_merged, prs: [{ref, url, state, merged, draft, ci (pass|fail|pending|none),
+#                                    last_comments (直近 2 件の issue comment: author / at / body 先頭 1500 字)}]}。
+#                                    チーム固有のテスト報告・テスト結果など運用依存の判断は載せず、last_comments を読んだ側が判断する。
+#                                    --close は、PR がすべて merge 済みのタスクを done にして branch / worktree を片付ける (未 merge の close は報告のみ)
 #   claude-task brief <id>           担当 session に注入する 1 行 (種別ごとの完了手順と親 epic)。SessionStart hook が使う
 #   claude-task id-of-session <session_id>
 #                                    session に紐付くタスク ID を出力 (無ければ空)
@@ -647,6 +653,55 @@ cmd_armed() {
     --arg e "$(date +%s)" --arg d "$ARMED_RENEW_DAYS" --arg s "${CLAUDE_CODE_SESSION_ID:-}" "$(task_file "$id")"
 }
 
+# 未完了タスクの PR の状態 (state / merge / CI / 直近 2 コメント) を JSON で出す。判断はチーム運用に依存しない事実だけに限る
+# (チーム固有のテスト報告やテスト結果の解釈は読んだ側に任せ、材料として last_comments を渡す)。--close は全 PR merge 済みのタスクを done にする
+cmd_prs() {
+  local close="" target="" arg
+  for arg in "$@"; do
+    case "$arg" in
+      --close) close=1 ;;
+      T-[0-9]*) target="$arg" ;;
+      *) die "prs: 不明な引数 $arg" ;;
+    esac
+  done
+  [ -z "$target" ] || require_task "$target"
+  command -v gh >/dev/null || die "prs: gh が必要です"
+  local tasks out="[]" t id ref repo num pj prs_json
+  tasks=$(enriched_json | jq -c --arg t "$target" '[.tasks[] | select(.status != "done" and .status != "dropped" and (.prs | length) > 0 and ($t == "" or .id == $t))]')
+  while IFS= read -r t; do
+    [ -n "$t" ] || continue
+    id=$(jq -r .id <<<"$t")
+    prs_json="[]"
+    for ref in $(jq -r '.prs[]' <<<"$t"); do
+      repo="${ref%%#*}"; num="${ref##*#}"
+      if pj=$(gh pr view "$num" --repo "$repo" --json state,url,title,mergedAt,isDraft,statusCheckRollup,comments 2>&1); then
+        pj=$(jq --arg ref "$ref" '
+          def verdict: if (.conclusion // "") != "" then .conclusion else (.state // "") end;
+          (.statusCheckRollup // []) as $c
+          | {ref: $ref, url, title, state, merged: (.mergedAt != null), draft: .isDraft,
+             ci: (if ($c | length) == 0 then "none"
+                  elif any($c[]; verdict | IN("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE")) then "fail"
+                  elif any($c[]; ((.status // "") != "" and .status != "COMPLETED") or (verdict | IN("PENDING", "EXPECTED"))) then "pending"
+                  else "pass" end),
+             last_comments: ((.comments // [])[-2:] | map({author: (.author.login // ""), at: .createdAt, body: (.body[0:1500])}))}' <<<"$pj")
+      else
+        pj=$(jq -n --arg ref "$ref" --arg err "$pj" '{ref: $ref, error: $err}')
+      fi
+      prs_json=$(jq --argjson p "$pj" '. + [$p]' <<<"$prs_json")
+    done
+    out=$(jq --argjson t "$t" --argjson p "$prs_json" '. + [{id: $t.id, title: $t.title, session_name: $t.session_name, live: $t.live,
+      all_merged: ($p | all(.merged == true)), prs: $p}]' <<<"$out")
+  done < <(jq -c '.[]' <<<"$tasks")
+  if [ -n "$close" ]; then
+    for id in $(jq -r '.[] | select(.all_merged) | .id' <<<"$out"); do
+      # done の出力 (片付け結果) は stderr に回し、stdout は JSON だけにする
+      cmd_finish "$id" done "PR merged" >&2
+      out=$(jq --arg id "$id" 'map(if .id == $id then . + {closed: true} else . end)' <<<"$out")
+    done
+  fi
+  echo "$out"
+}
+
 type_label() {
   case "$1" in analysis) echo "分析" ;; request) echo "依頼" ;; epic) echo "epic" ;; schedule) echo "スケジュール" ;; *) echo "作業" ;; esac
 }
@@ -1033,6 +1088,7 @@ main() {
     tree) cmd_tree "${1:-}" ;;
     brief) cmd_brief "${1:-}" ;;
     armed) cmd_armed "${1:-}" "${2:-}" ;;
+    prs) cmd_prs "$@" ;;
     id-of-session) cmd_id_of_session "${1:-}" ;;
     line) cmd_line "${1:-}" ;;
     statusline) cmd_statusline ;;
