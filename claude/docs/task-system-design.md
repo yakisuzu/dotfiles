@@ -66,7 +66,7 @@
 
 ## 9. 種別 (type) と epic
 
-- **決定**: タスクに type を持たせる。`analysis` 分析 / `work` 作業 (既定) / `request` 依頼 / `epic`。issue の Type と同じく一次分類とし、表示ラベルだけでなく起動と完了の挙動を CLI で変える。
+- **決定**: タスクに type を持たせる。`analysis` 分析 / `work` 作業 (既定) / `request` 依頼 / `epic` / `schedule` (常設。下記)。issue の Type と同じく一次分類とし、表示ラベルだけでなく起動と完了の挙動を CLI で変える。
   | | analysis | work | request | epic |
   |---|---|---|---|---|
   | 成果物 | 結論 (問題なし / issue / Slack) | PR / issue / Slack 報告 | 他者の返答 | 子の完了 |
@@ -81,6 +81,15 @@
 - **epic は 1 段、子が parent を持つ**: 子一覧を epic 側に保存すると parent と二重管理になるため、子の parent だけを保存し、子一覧・進捗は導出する。入れ子は持たない (tree と Slack 段落が 1 対 1 で単純)。epic 内の順序 (B の後に C) は既存の blocked_by で表し、`claude-task tree` が epic 内の最初の待ち先の下に字下げして見せる。
 - **summary は epic に統合**: 機能ごとの段落 (summary) と epic は同じ「ユースケースのまとまり」を表すため、epic の子は epic 単位で Slack 段落を作る。summary は epic の見出しと、epic に属さないタスクの段落にだけ使う。既存の summary のまとまりは `/bankai` が epic 化を提案する (自動移行はしない)。
 - **後方互換**: 種別追加前の JSON は書き換えず、読むときに `type: work` などの既定値で補う (`JQ_NORM`)。
+
+- **schedule (常設のスケジュール)**: done せず drop だけで閉じる 5 つ目の種別。local の定期実行を task 管理の一覧に載せるために分けた。
+  - **前提 (local の cron の制約)**: Claude Code の `CronCreate` は session 内のメモリにだけ持ち (durable は無効)、REPL が idle のときだけ発火し、recurring は登録から 7 日で自動失効する。つまり「session を起動している間だけ回る」。定期実行を永続化するのではなく、「session を立てたままにする」ことを task 管理の対象にした。
+  - **保存するもの**: cron 式 (`cron`、5 フィールド) と body (指示)。cron は session のメモリにしか無く 7 日で消えるため、再起動や失効のあとに同じ内容を再登録できるよう、正をタスクに置く。登録する cron の prompt は body の写しではなく「`claude-task show` の body を実行する」参照にし、body を直しても再登録が要らないようにする。
+  - **失効の対処は session の再起動 (見張りは置かない)**: recurring は 7 日で失効するが、cron の正はタスク (cron・body) と plan (状態) にあり、session を起動し直せば brief が同じ内容で再登録するため、session 内に見張り cron を持たせない (見張り自身も 7 日で失効し、全 schedule を見る global な見張りにしても「どの session が回すか」が増えるだけ)。`claude-task armed <id> <job_id>` で登録時刻・登録した session を記録し、登録から 5 日以上の稼働中は一覧に「登録 N 日前: session を再起動」と出す。PC 再起動後は schedule を `/hadou <n>` で起動し直す。7 日を超えて PC を再起動せず稼働し続けるなら、再起動は人が行う (自動起動は「hook から session を自動起動しない」方針と衝突するため未実装)。
+  - **回をまたぐ状態は plan に置く**: 担当 session が死ぬと context は消えるため、状態の正を plan `research-<topic>.md` (`plan_topic` で紐付け) に置き、毎回の最初に読み、最後に更新する。肥大化は許容するが、実行ごとの経過を追記し続けない: 「現在の状態」は毎回上書き、「履歴」は変化・判断・申し送りだけを既存の項目へ統合し、長くなったら古い項目を要約して圧縮する。
+  - **done 不可**: 終わりが無いので `done` は拒否し、不要になったら `drop` する。完了条件が無いので worktree は切らず、epic の子にもしない (常設が epic の完了を妨げる)。日付ゲートも持たない。
+  - **表示**: 通常の区分 (起動可能・保留など) には出さず、保留の下に「スケジュール」として分ける。状態は「稼働中 / 停止中」の 2 つだけ (session が生きていれば稼働中)。`next_json` (起動可能になったタスク) と Slack 報告には出さない (報告相手に意味が無く、進捗でもない)。
+  - **タスクには結果を持たない**: タスクのファイルに実行結果は保存しない (結果と状態は上の plan に置く)。
 
 ## 10. 日付ゲート (start_on / hold_until)
 
@@ -107,7 +116,7 @@
 - `claude-task ls --json` を 3 秒ごとに読み直して表示するだけの SwiftUI アプリ。状態は持たない (導出する方針に揃える)。
 - ビルド: `bin/claude-task-gui/build.sh` (Command Line Tools の swiftc のみ。Xcode 不要)。`~/Applications/ClaudeTaskGUI.app` ができる。コードを変えたら再実行し、起動中なら終了してから開き直す。
 - 起動: `open ~/Applications/ClaudeTaskGUI.app` (Finder / Spotlight からも可)。自動起動は設定していない。
-- 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 / 保留)、2 層目は epic とタスクで、epic だけ子を開閉できる。区分は Slack 報告 (`ls --slack`) と同じ規則で、epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る。
+- 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 / 保留 / スケジュール)、2 層目は epic とタスクで、epic だけ子を開閉できる。区分は Slack 報告 (`ls --slack`) と同じ規則で、epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る。
 - 行のクリックで、生きた session の tmux pane へ移動する。session の無いタスクは ▶ で tmux に window を起動する (tmux に attach した端末が必要)。
 - `ls --json` の形を変えたら `main.swift` の Decodable も合わせる。
 

@@ -7,7 +7,7 @@ import SwiftUI
 
 struct TaskItem: Decodable {
     var id = "", title = "", status = "", type = "work", live = "", sessionName = "", sessionId = ""
-    var parent = "", repo = "", group = "", gate = "", gateNote = "", waitingOn = ""
+    var parent = "", repo = "", group = "", gate = "", gateNote = "", waitingOn = "", cron = ""
     var priority = 4, keysDone = 0
     var blocking: [String] = []
     var kids: [String] = []
@@ -15,7 +15,7 @@ struct TaskItem: Decodable {
     var kidsDone = 0
 
     enum K: String, CodingKey {
-        case id, title, status, type, live, parent, repo, group, gate, priority, blocking, kids
+        case id, title, status, type, live, parent, repo, group, gate, priority, blocking, kids, cron
         case sessionName = "session_name", sessionId = "session_id", gateNote = "gate_note"
         case waitingOn = "waiting_on", kidsOpen = "kids_open", kidsDone = "kids_done"
     }
@@ -24,7 +24,7 @@ struct TaskItem: Decodable {
         func s(_ k: K, _ def: String = "") -> String { (try? c.decodeIfPresent(String.self, forKey: k)) ?? def }
         id = s(.id); title = s(.title); status = s(.status); type = s(.type, "work"); live = s(.live)
         parent = s(.parent); repo = s(.repo); group = s(.group); gate = s(.gate); gateNote = s(.gateNote)
-        sessionName = s(.sessionName); sessionId = s(.sessionId); waitingOn = s(.waitingOn)
+        sessionName = s(.sessionName); sessionId = s(.sessionId); waitingOn = s(.waitingOn); cron = s(.cron)
         priority = (try? c.decodeIfPresent(Int.self, forKey: .priority)) ?? 4
         blocking = (try? c.decodeIfPresent([String].self, forKey: .blocking)) ?? []
         kids = (try? c.decodeIfPresent([String].self, forKey: .kids)) ?? []
@@ -228,7 +228,8 @@ func buildTaskSections(_ s: Snapshot, reg: [String: RegSession], showNoTmux: Boo
         if !t.sessionName.isEmpty { sub.append(t.sessionName) }
         if !t.repo.isEmpty { sub.append(t.group != "" && t.group != t.repo ? "\(t.group)/\(t.repo)" : t.repo) }
         if t.type == "epic" { sub.append("子 \(t.kidsDone + t.kids.count - t.kidsOpen.count)/\(t.kidsDone + t.kids.count)") }
-        if gated(t) { sub.append("⏸ " + t.gateNote) }
+        if t.type == "schedule" { sub.append("⏰ " + t.cron) }
+        else if gated(t) { sub.append("⏸ " + t.gateNote) }
         else if !t.blocking.isEmpty { sub.append("⛔ " + t.blocking.map { titles[$0] ?? $0 }.joined(separator: "・") + " 待ち") }
         else if t.status == "waiting", !t.waitingOn.isEmpty { sub.append("📨 " + t.waitingOn + " 待ち") }
         return Row(id: t.id, taskId: t.id, title: t.title, sub: sub.joined(separator: " · "), prio: t.priority,
@@ -240,7 +241,9 @@ func buildTaskSections(_ s: Snapshot, reg: [String: RegSession], showNoTmux: Boo
     //   日付ゲート中の epic / タスクは 保留 に出す (session が生きている running は除く)
     let epicIds = Set(s.tasks.filter { $0.type == "epic" }.map { $0.id })
     let open = s.tasks.filter { $0.status != "done" && $0.status != "dropped" }
-    let units = open.filter { $0.type == "epic" || !epicIds.contains($0.parent) }
+    // schedule は done しない常設なので優先度の区分に混ぜず、末尾の専用区分に出す
+    let schedules = open.filter { $0.type == "schedule" }
+    let units = open.filter { $0.type != "schedule" && ($0.type == "epic" || !epicIds.contains($0.parent)) }
     func isLive(_ x: TaskItem) -> Bool { x.status == "running" && ["idle", "waiting", "busy"].contains(x.live) }
     func num(_ x: TaskItem) -> Int { Int(x.id.dropFirst(2)) ?? 0 }
     func kidsOf(_ e: TaskItem) -> [TaskItem] {
@@ -299,6 +302,7 @@ func buildTaskSections(_ s: Snapshot, reg: [String: RegSession], showNoTmux: Boo
     out.append(TaskSection(title: "保留 (日付待ち)",
                            rows: rows(held.sorted { ($0.gate == "due" ? 0 : 1, num($0)) < ($1.gate == "due" ? 0 : 1, num($1)) }),
                            collapsedByDefault: true))
+    out.append(TaskSection(title: "スケジュール (起動している間 実行し続ける)", rows: rows(schedules), collapsedByDefault: false))
     return out.filter { !$0.rows.isEmpty }
 }
 
@@ -375,7 +379,7 @@ func liveLabel(_ live: String) -> String {
 
 func prioLabel(_ p: Int) -> String { ["", "復旧", "優先", "目標", "その他"][min(max(p, 0), 4)] }
 func prioColor(_ p: Int) -> Color { [.clear, .red, .orange, .blue, .gray][min(max(p, 0), 4)] }
-func kindIcon(_ k: String) -> String { ["analysis": "🔍", "work": "🔧", "request": "📨", "epic": "📦", "session": "💬"][k] ?? "" }
+func kindIcon(_ k: String) -> String { ["analysis": "🔍", "work": "🔧", "request": "📨", "epic": "📦", "schedule": "⏰", "session": "💬"][k] ?? "" }
 
 struct RowView: View {
     let row: Row

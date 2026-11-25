@@ -10,13 +10,15 @@
 #
 # Usage:
 #   claude-task add [--type T] [--parent T-n] [--dir D] [--priority 1-4] [--customer C] [--summary S]
-#                   [--blocked-by T-1,T-2] [--waiting-on W] [--start-on YYYY-MM-DD] [--hold-until YYYY-MM-DD]
+#                   [--blocked-by T-1,T-2] [--waiting-on W] [--start-on YYYY-MM-DD] [--hold-until YYYY-MM-DD] [--cron "M H DoM Mon DoW"]
 #                   [--body TEXT] <title...>
 #                                    type (既定 work。成果物と完了条件で分ける):
 #                                      analysis 分析  成果物は結論 (問題なし / issue / Slack)。worktree を切らない。done には結論が必須
 #                                      work     作業  成果物は PR / issue / Slack 報告 (自分がするレビューも含む)。worktree を切る
 #                                      request  依頼  他者に作業・回答・レビューを依頼して待つ。--waiting-on (相手・URL) で waiting になる
 #                                      epic     epic  ユースケースごとの親。子 (--parent で指す) の完了が成果。子が残っていると done できない
+#                                      schedule スケジュール  done しない常設タスク (drop のみ)。--cron 必須。session を起動している間、CronCreate で body を cron 式どおりに実行し続ける。
+#                                               一覧では保留の下の「スケジュール」に分け、起動可能・Slack 報告には出さない。parent は持てない
 #                                    parent: 所属 epic (1 段のみ)。epic 内の順序は blocked_by で表す。子の一覧は保存せず導出する
 #                                    customer: お客さん名。プロダクト全体の作業は「全体」、未確認なら空 (Slack では「未確認」)
 #                                    summary: 機能単位の概要。epic に属さないタスクだけ Slack 報告の段落になる (epic の子は epic 単位)。空なら title
@@ -37,11 +39,12 @@
 #                                    番号・session・状態は出さず、段落内のタスクは依存順に並べる。日付ゲート中のタスクは末尾の「保留」の段に日付付きで分ける)
 #   claude-task tree [<epic>]        epic の子を依存順の木で表示 (省略時は未完了の全 epic)
 #   claude-task show <id>            タスクの JSON を表示 (閉じたタスクは closed/ の最小限の記録)
-#   claude-task set <id> key=value.. 変更可能キー: title type parent dir priority customer summary body blocked_by prs result
+#   claude-task set <id> key=value.. 変更可能キー: title type parent dir priority customer summary body blocked_by prs result cron
 #                                    waiting_on start_on hold_until plan_topic status
 #                                    (body は起動時の最初のプロンプト。変更すると log に記録する)
 #                                    (blocked_by/prs はカンマ区切り。inbox に dir を入れると queued になる。waiting_on を入れると waiting になる)
 #                                    (start_on / hold_until は YYYY-MM-DD。空にすると外れる。変更は log に残す)
+#                                    (cron は 5 フィールドの cron 式 (ローカル時刻)。schedule 種別の実行間隔。変更は log に残す)
 #   claude-task log <id> <msg...>    ログ追記
 #   claude-task link <id> <session_id> [session_name]
 #                                    session と紐付けて running にする (SessionStart hook が呼ぶ)
@@ -49,7 +52,7 @@
 #                                    タスク外の live session を running タスクとして取り込む
 #   claude-task done <id> [result...] / drop <id>
 #                                    完了 / 取り下げ。タスクのファイルを消し、closed/ に最小限の記録を 7 日だけ残す
-#                                    (analysis は result 必須、epic は子が残っていると拒否)。
+#                                    (analysis は result 必須、epic は子が残っていると拒否、schedule は done 不可で drop のみ)。
 #                                    result は出力に表示するだけで保存しない。残したい結論は先に plan (research-*.md) / issue / PR に書く。
 #                                    analysis の result が 100 字を超えるのに URL も plan のファイル名も含まなければ拒否する
 #                                    直後に起動可能になったタスクと done 候補の epic を表示し、タスクの repo ルートで
@@ -58,6 +61,9 @@
 #   claude-task launch-spec <id>     起動仕様を JSON で出力 {id, dir, worktree, prompt}。dir は本体 repo のルート、
 #                                    work は prompt に「起動後に EnterWorktree (name: task-<n>) で worktree を切る」指示を埋め込む
 #                                    (work 以外と git 外の dir では worktree 指示なし)。/hadou <n> (内部で /delegate task:) はこれをそのまま使う
+#   claude-task armed <id> [<job_id>]
+#                                    schedule の CronCreate 登録の記録と点検。引数なしで登録の経過日数と再登録の要否を出し、
+#                                    <job_id> を渡すと「いま登録した」と記録する (別 session の記録は未登録扱い)
 #   claude-task brief <id>           担当 session に注入する 1 行 (種別ごとの完了手順と親 epic)。SessionStart hook が使う
 #   claude-task id-of-session <session_id>
 #                                    session に紐付くタスク ID を出力 (無ければ空)
@@ -149,18 +155,18 @@ csv_to_json() {
   jq -nc --arg s "$1" '$s | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))'
 }
 
-TYPES="analysis work request epic"
+TYPES="analysis work request epic schedule"
 
 # kids_done は epic が持つ「閉じた子の数」(子は閉じると消えるため、進捗の分子として保存する)。
 # 種別追加前のタスクは type / parent / result / waiting_on を、日付ゲート追加前のタスクは start_on / hold_until を持たないため、
 # 読むときに既定値で補う (ファイルは書き換えない)
 JQ_NORM='def norm: . + {type: (.type // "work"), parent: (.parent // ""), result: (.result // ""), waiting_on: (.waiting_on // ""),
-  start_on: (.start_on // ""), hold_until: (.hold_until // ""), kids_done: (.kids_done // 0)};'
+  start_on: (.start_on // ""), hold_until: (.hold_until // ""), cron: (.cron // ""), armed: (.armed // {}), kids_done: (.kids_done // 0)};'
 
 task_field() { jq -r "$JQ_NORM"' norm | .'"$2" "$(task_file "$1")"; }
 
 check_type() {
-  [[ " $TYPES " == *" $1 "* ]] || die "type は $TYPES のいずれか (analysis 分析 / work 作業 / request 依頼 / epic)"
+  [[ " $TYPES " == *" $1 "* ]] || die "type は $TYPES のいずれか (analysis 分析 / work 作業 / request 依頼 / epic / schedule スケジュール)"
 }
 
 # parent は epic に限り、epic 自身は parent を持てない (1 段のみ)
@@ -171,6 +177,13 @@ check_parent() {
   [ "$parent" != "$id" ] || die "自分自身を parent にはできません"
   [ "$(task_field "$parent" type)" = epic ] || die "parent は epic のみ: $parent は $(task_field "$parent" type)"
   [ "$type" != epic ] || die "epic は parent を持てません (epic は 1 段のみ)"
+  [ "$type" != schedule ] || die "schedule は parent を持てません (常設のため epic の完了には含めない)"
+}
+
+# cron 式は 5 フィールド (M H DoM Mon DoW)。構文の厳密な検証は CronCreate に任せ、形だけ確認する
+check_cron() {
+  [ -n "$1" ] || return 0
+  [[ "$1" =~ ^[^[:space:]]+([[:space:]]+[^[:space:]]+){4}$ ]] || die "cron は 5 フィールド (M H DoM Mon DoW) で指定します: $1"
 }
 
 # 指定 epic を parent に持つタスク (done / dropped を含む)
@@ -288,7 +301,7 @@ enriched_json() {
   jq -n --slurpfile tasks_f <(printf '%s' "$tasks") --slurpfile live_f <(printf '%s' "$live") \
     --slurpfile gmap_f <(printf '%s' "$gmap") --slurpfile rmap_f <(printf '%s' "$rmap") \
     --slurpfile cmap_f <(printf '%s' "$cmap") \
-    --arg home "$HOME" --arg self "${CLAUDE_CODE_SESSION_ID:-}" --arg today "$(today)" "$JQ_NORM"'
+    --arg home "$HOME" --arg self "${CLAUDE_CODE_SESSION_ID:-}" --arg today "$(today)" --arg nowe "$(date +%s)" "$JQ_NORM"'
     $live_f[0] as $live | $gmap_f[0] as $gmap | $rmap_f[0] as $rmap | $cmap_f[0] as $cmap
     | def expand: if startswith("~/") then $home + .[1:] elif . == "~" then $home else . end;
     def group_of: (expand) as $d
@@ -298,7 +311,7 @@ enriched_json() {
     def dshort: (if .[0:4] == $today[0:4] then "" else .[0:4] + "/" end) + (.[5:7] | ltrimstr("0")) + "/" + (.[8:10] | ltrimstr("0"));
     # 日付ゲート (保存した start_on / hold_until と今日から導出)。ISO 形式なので文字列比較でよい
     #   start: 開始日前 (完全停止)  hold: 保留期限前 (催促しない)  due: 保留期限到来 (要判断。hold_until を外すか done するまで残る)
-    def gate_of: if .status == "done" or .status == "dropped" then ""
+    def gate_of: if .status == "done" or .status == "dropped" or .type == "schedule" then ""
       elif .start_on != "" and .start_on > $today then "start"
       elif .hold_until != "" and .hold_until > $today then "hold"
       elif .hold_until != "" then "due"
@@ -326,6 +339,9 @@ enriched_json() {
             kids_open: [$kids[] | select($st[.] != "done" and $st[.] != "dropped")],
             repo: (if $t.dir == "" then "" else ($rmap[$t.dir] // "") end),
             group: (if $t.dir == "" then "" else ($t.dir | group_of) end),
+            # schedule の CronCreate 登録からの経過日数 (7 日で失効。登録した session が今の session のときだけ)
+            armed_days: (if $t.type == "schedule" and ($t.armed.session // "") != "" and $t.armed.session == $t.session_id and $t.armed.epoch
+                         then (($nowe | tonumber) - $t.armed.epoch) / 86400 | floor else null end),
             gate: ($t | gate_of),
             gate_note: ($t | gate_note_of)
           }
@@ -345,7 +361,7 @@ enriched_json() {
 # subcommands
 # ---------------------------------------------------------------------------
 cmd_add() {
-  local dir="" priority=4 blocked="" body="" customer="" summary="" type=work parent="" waiting_on="" start_on="" hold_until="" title
+  local dir="" priority=4 blocked="" body="" customer="" summary="" type=work parent="" waiting_on="" start_on="" hold_until="" cron="" title
   while [ $# -gt 0 ]; do
     case "$1" in
       --type) type="$2"; shift 2 ;;
@@ -353,6 +369,7 @@ cmd_add() {
       --waiting-on) waiting_on="$2"; shift 2 ;;
       --start-on) start_on="$2"; shift 2 ;;
       --hold-until) hold_until="$2"; shift 2 ;;
+      --cron) cron="$2"; shift 2 ;;
       --dir) dir="$2"; shift 2 ;;
       --priority) priority="$2"; shift 2 ;;
       --blocked-by) blocked="$2"; shift 2 ;;
@@ -372,6 +389,13 @@ cmd_add() {
   check_parent "" "$type" "$parent"
   check_date "--start-on" "$start_on"
   check_date "--hold-until" "$hold_until"
+  check_cron "$cron"
+  if [ "$type" = schedule ]; then
+    [ -n "$cron" ] || die "add: schedule は --cron が必須です (例: --cron \"7 9 * * 1-5\")"
+    [ -z "$waiting_on" ] || die "add: schedule は --waiting-on を持てません"
+  elif [ -n "$cron" ]; then
+    die "add: --cron は schedule 種別だけです"
+  fi
   [ -n "$body" ] || body="$title"
   if [ -n "$dir" ]; then
     [ -d "$(expand_dir "$dir")" ] || die "add: dir が存在しません: $dir"
@@ -394,11 +418,11 @@ cmd_add() {
     --argjson priority "$priority" --argjson blocked "$blocked_json" --arg body "$body" \
     --arg customer "$customer" --arg summary "$summary" \
     --arg type "$type" --arg parent "$parent" --arg waiting_on "$waiting_on" \
-    --arg start_on "$start_on" --arg hold_until "$hold_until" \
+    --arg start_on "$start_on" --arg hold_until "$hold_until" --arg cron "$cron" \
     --arg now "$(now)" --arg msg "add$(caller_tag)" '{
       id: $id, type: $type, parent: $parent, title: $title, status: $status, dir: $dir, priority: $priority,
       customer: $customer, summary: $summary,
-      blocked_by: $blocked, waiting_on: $waiting_on, start_on: $start_on, hold_until: $hold_until,
+      blocked_by: $blocked, waiting_on: $waiting_on, start_on: $start_on, hold_until: $hold_until, cron: $cron,
       result: "", session_name: "", session_id: "", prs: [], plan_topic: "",
       body: $body, log: [{at: $now, msg: $msg}], created: $now, updated: $now
     }' >"$(task_file "$id")"
@@ -430,6 +454,9 @@ cmd_set() {
         elif [ -n "$(children_of "$id")" ]; then
           die "set: 子を持つ epic は種別を変えられません (子: $(children_of "$id" | paste -sd, -))"
         fi
+        if [ "$val" = schedule ] && [ -n "$(task_field "$id" parent)" ]; then
+          die "set: parent を持つタスクは schedule にできません (先に parent= で外す)"
+        fi
         update_task "$id" '.log += [{at: $now, msg: ("type: " + (.type // "work") + " -> " + $v)}] | .type = $v' --arg v "$val" ;;
       parent)
         check_parent "$id" "$(task_field "$id" type)" "$val"
@@ -446,6 +473,9 @@ cmd_set() {
         # 日付ゲート。空で外す。旧値は log に残す
         check_date "$key" "$val"
         update_task "$id" ".log += [{at: \$now, msg: (\"$key: \" + (.$key // \"\") + \" -> \" + \$v)}] | .$key = \$v" --arg v "$val" ;;
+      cron)
+        check_cron "$val"
+        update_task "$id" '.log += [{at: $now, msg: ("cron: " + (.cron // "") + " -> " + $v)}] | .cron = $v' --arg v "$val" ;;
       plan_topic)
         update_task "$id" '.plan_topic = $v' --arg v "$val" ;;
       customer|summary)
@@ -576,6 +606,15 @@ cmd_brief() {
       msg+="コードは変更しない。結論が出たら \`claude-task done ${id} <問題なし|issue や Slack の URL|plan のパス>\` で閉じる (タスクは done で消えるので、残す結論は先に plan の research-*.md か issue に書く)。修正が要ると分かったら /hadou で作業タスクとして積む" ;;
     request)
       msg+="依頼を送ったら \`claude-task set ${id} waiting_on=<相手・依頼先 URL>\`、返答を得たら \`claude-task done ${id} <返答の要旨か URL>\`" ;;
+    schedule)
+      local cron topic
+      cron=$(task_field "$id" cron); topic=$(task_field "$id" plan_topic)
+      msg+="done しない常設のスケジュール (閉じるのは \`claude-task drop ${id}\` だけ)。cron \`${cron:-未設定}\` で定期実行し続ける。"
+      msg+="状態の正は plan \`research-${topic:-<topic>}.md\`"
+      [ -n "$topic" ] || msg+="(未作成。作業 dir の plan group に frontmatter 付きで作り、\`claude-task set ${id} plan_topic=<topic>\` で紐付ける)"
+      msg+="。節は「現在の状態」(毎回上書き) と「履歴」(変化・判断・申し送りだけを既存の項目へ統合し、長くなれば古い項目を要約して圧縮。実行ごとの経過を書き足さない)。"
+      msg+="登録は \`CronCreate\` (cron \`${cron:-<claude-task set ${id} cron=... で先に決める>}\`、recurring) 1 本で、prompt は「[${id} 定期実行] plan (\`claude-task show ${id}\` の plan_topic の research-*.md) の現在の状態を読み、\`claude-task show ${id}\` の body を実行し、現在の状態を上書き、変化・判断・申し送りだけを履歴へ統合する」。body は毎回 show で読むので、変更しても再登録は要らない。"
+      msg+="登録したら \`claude-task armed ${id} <job_id>\` で記録する。CronCreate は session 内のみ・REPL が idle のときだけ発火し、recurring は 7 日で失効する。失効の対処は session の再起動 (起動時にこの手順で再登録される) で、一覧に「登録 N 日前」が出る。まず今 \`CronList\` と \`claude-task armed ${id}\` で現状を確認してから登録する" ;;
     epic)
       msg+="epic の親 session。\`claude-task tree ${id}\` で子と依存を把握し、子は \`/hadou parent: ${id} <依頼文>\` で積み、起動は \`/hadou <n>\` をユーザーに提案する (自分では実装しない)。子がすべて終わったら \`claude-task done ${id}\`" ;;
     *)
@@ -587,8 +626,29 @@ cmd_brief() {
   echo "$msg"
 }
 
+# CronCreate の登録は session のメモリにしか無く 7 日で失効するため、いつ・どの session が登録したかをタスクに記録し、
+# 再登録 (= session の再起動) の要否 (経過 ARMED_RENEW_DAYS 日以上、または別 session の記録) を script で決める。CronList の実態確認は session 側の仕事
+ARMED_RENEW_DAYS=5
+cmd_armed() {
+  local id="$1" job="${2:-}"
+  require_task "$id"
+  [ "$(task_field "$id" type)" = schedule ] || die "armed: $id は schedule ではありません"
+  if [ -n "$job" ]; then
+    lock
+    update_task "$id" '.armed = {job: $j, at: $now, epoch: ($e | tonumber), session: $s}
+      | .log += [{at: $now, msg: ("armed " + $j)}]' --arg j "$job" --arg e "$(date +%s)" --arg s "${CLAUDE_CODE_SESSION_ID:-}"
+    return
+  fi
+  jq -r "$JQ_NORM"'norm as $t | ($t.armed // null) as $a
+    | if $a == null or ($a | length) == 0 then "未登録 → 登録が要る"
+      elif $a.session != $s then "別 session (\($a.session[0:8])) の登録記録 → このセッションには無いので登録が要る"
+      else (($e | tonumber) - $a.epoch) / 86400 | floor | . as $days
+        | "job=\($a.job) 登録 \($days) 日前 → \(if $days >= ($d | tonumber) then "7 日で失効するので session の再起動が要る" else "OK" end)" end' \
+    --arg e "$(date +%s)" --arg d "$ARMED_RENEW_DAYS" --arg s "${CLAUDE_CODE_SESSION_ID:-}" "$(task_file "$id")"
+}
+
 type_label() {
-  case "$1" in analysis) echo "分析" ;; request) echo "依頼" ;; epic) echo "epic" ;; *) echo "作業" ;; esac
+  case "$1" in analysis) echo "分析" ;; request) echo "依頼" ;; epic) echo "epic" ;; schedule) echo "スケジュール" ;; *) echo "作業" ;; esac
 }
 
 cmd_id_of_session() {
@@ -599,7 +659,7 @@ cmd_id_of_session() {
 # 起動可能リスト (queued かつ未ブロックかつ日付ゲート外)。done / drop 後に新たに起動可能になったタスクの表示に使う
 next_json() {
   enriched_json | jq '
-    [.tasks[] | select(.status == "queued" and .type != "epic" and (.blocking | length) == 0 and .gate == "")]
+    [.tasks[] | select(.status == "queued" and .type != "epic" and .type != "schedule" and (.blocking | length) == 0 and .gate == "")]
     | sort_by(.priority, .created)'
 }
 
@@ -640,6 +700,8 @@ cmd_finish() {
   [ -n "$result" ] || result=$(task_field "$id" result)
   if [ "$to" = "done" ]; then
     case "$type" in
+      schedule)
+        die "done: schedule は完了しません。不要になったら claude-task drop $id" ;;
       analysis)
         [ -n "$result" ] || die "done: 分析は結論が必須です (claude-task done $id <問題なし|issue や Slack の URL|plan のパス>)"
         # タスクは done で消えるため、長い結論をここにだけ書くと失われる。置き場所 (URL か plan) を示していなければ拒否する
@@ -687,7 +749,7 @@ cmd_finish() {
 
 # priority / type の表示ラベル (jq 定義。各 jq プログラムの先頭に連結して使う)
 JQ_PRIO='def plabel: {"1": "1 復旧", "2": "2 優先", "3": "3 目標", "4": "4 その他"}[tostring] // ("P" + tostring);
-def tlabel: {"analysis": "🔍 分析", "work": "🔧 作業", "request": "📨 依頼", "epic": "📦 epic"}[.] // .;'
+def tlabel: {"analysis": "🔍 分析", "work": "🔧 作業", "request": "📨 依頼", "epic": "📦 epic", "schedule": "⏰ スケジュール"}[.] // .;'
 
 # 端末での表示幅 (全角 = 2)。ls の桁揃えに使う。jq に wcwidth が無いため主要な全角範囲を判定する
 JQ_WIDTH='
@@ -705,7 +767,11 @@ def gated: .gate != "" and (.status != "running" or .live == "exited" or .live =
 def state($titles):
   ((.blocking | map("「" + ($titles[.] // .) + "」") | join("・")) + " 待ち") as $bl
   # running でも blocked_by が未完了なら補足に待ち先を出す (session が先に動いていても依存は残っている)
-  | if .status == "running" and (.live == "idle" or .live == "waiting") then [0, "返事待ち", (if (.blocking | length) > 0 then $bl else "" end)]
+  | if .type == "schedule" then
+    # 常設のスケジュール。session が生きている間だけ実行されるため、状態は稼働中 / 停止中の 2 つだけ (保留の下に並べる)
+    (if .status == "running" and (.live == "idle" or .live == "waiting" or .live == "busy") then [4.7, "稼働中", (.cron + (if .armed_days != null and .armed_days >= 5 then " ⚠ 登録 \(.armed_days) 日前: 7 日で失効するので session を再起動" else "" end))]
+     else [4.7, "停止中", "/hadou \(.id | ltrimstr("T-")) で起動"] end)
+  elif .status == "running" and (.live == "idle" or .live == "waiting") then [0, "返事待ち", (if (.blocking | length) > 0 then $bl else "" end)]
   elif .status == "running" and (.live != "exited" and .live != "") then [2, "実行中", (if (.blocking | length) > 0 then $bl else "" end)]
   elif .gate == "due" then [0, "保留期限到来 (要判断)", .gate_note]
   elif .gate == "start" then [4.5, "開始待ち", .gate_note]
@@ -748,7 +814,7 @@ slack_view() {
     # epic 自身は行に出さず、epic に属さないタスクは従来どおり summary 単位
     # 見出し (優先度の段) は epic の priority で決め、epic に属さないタスクは自分の priority で決める (gprio)。子の priority は段落内の並びにだけ使う。
     # inbox (dir 未定) は未振り分けなので報告に出さない。表示するタスクが 0 件の段・段落は見出しも出さない
-    | [.tasks[] | select(.status != "done" and .status != "dropped" and .status != "inbox" and .type != "epic")
+    | [.tasks[] | select(.status != "done" and .status != "dropped" and .status != "inbox" and .type != "epic" and .type != "schedule")
       | ($byid[.parent] // null) as $e
       | {id, title, priority, created, blocking, gate, gate_note,
          gdate: (if .gate == "start" then .start_on else .hold_until end),
@@ -901,13 +967,14 @@ cmd_ls() {
     | def row: [.id, (.priority | plabel), (.type | tlabel), (if .session_name != "" then .session_name else "-" end),
                 (.title + where + rel($titles)),
                 (if gated then "⏸ " + .gate_note
+                 elif .type == "schedule" then "⏰ " + .cron
                  elif (.blocking | length) > 0 then "⛔ " + (.blocking | map("「" + ($titles[.] // .) + "」") | join("・")) + " 待ち"
                  elif .status == "waiting" and .waiting_on != "" then "📨 " + .waiting_on + " 待ち" else "" end)];
       def urow: ["-", "-", "-", (if .name != "" then .name else .sessionId[0:8] end), ("(タスク外)" + where), .status];
       def frow: [.task, "-", "-", (if .name != "" then .name else .sessionId[0:8] end), ("(完了済みの session)" + where), .status];
     # 日付ゲート中のタスク ($h) は通常のセクションから外し、専用のセクションに出す (session が生きている running は通常どおり)
     .tasks as $all
-    | [$all[] | select(gated | not)] as $t
+    | [$all[] | select((gated | not) and .type != "schedule")] as $t
     | [$all[] | select(gated)] as $h
     | [
         ["保留期限到来 (要判断: 催促する / done / hold_until= で延ばす)", ([$h[] | select(.gate == "due")] | sort_by(.hold_until, .priority) | map(row))],
@@ -923,6 +990,7 @@ cmd_ls() {
         ["inbox (dir 未定)", ([$t[] | select(.status == "inbox" and (.blocking | length) == 0)] | sort_by(.priority, .created) | map(row))],
         ["開始待ち (start_on 前。完全停止)", ([$h[] | select(.gate == "start")] | sort_by(.start_on, .priority) | map(row))],
         ["保留中 (hold_until まで。催促しない)", ([$h[] | select(.gate == "hold")] | sort_by(.hold_until, .priority) | map(row))],
+        ["スケジュール (done しない常設。session を起動している間 CronCreate で実行。不要になったら drop)", ([$all[] | select(.type == "schedule")] | sort_by(.priority, .created) | map(row))],
         ["完了", ([$t[] | select(.status == "done")] | map(row))],
         ["取り下げ", ([$t[] | select(.status == "dropped")] | map(row))],
         ["完了済みタスクの session (終了してよい)", ([.finished[] | frow])],
@@ -964,6 +1032,7 @@ main() {
     drop) cmd_finish "${1:-}" dropped "${@:2}" ;;
     tree) cmd_tree "${1:-}" ;;
     brief) cmd_brief "${1:-}" ;;
+    armed) cmd_armed "${1:-}" "${2:-}" ;;
     id-of-session) cmd_id_of_session "${1:-}" ;;
     line) cmd_line "${1:-}" ;;
     statusline) cmd_statusline ;;

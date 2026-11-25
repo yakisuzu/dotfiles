@@ -20,6 +20,7 @@ allowed-tools: Bash(claude-task *)
    - 優先度 2 (優先) の返事待ち session は、待っている人がいるので返事待ちの中でも先に挙げる
    - **返事待ち (idle)**: ユーザーの番の session。最優先で示す (`tmux select-window -t <session_name>` で移動できる)
    - **依頼中 (waiting)**: 他の人の返答待ち。`claude-task show` の log で依頼してからの日数を見て、数日動きが無いものは催促 (`/hadou <n>` で催促文作成) を提案する。返答済みと分かれば done を提案
+   - **スケジュール** (保留の下): done しない常設。「稼働中」(session が cron を回している) か「停止中」(session が無い。再開は `/hadou <n>`) を件数と一緒に 1 行で触れる。停止中のものは、続けたいなら `/hadou <n>` を提案し、不要なら `claude-task drop` を提案する。CronCreate は session 内のみ・7 日で失効するため、一覧に「登録 N 日前」と出た稼働中のものは session の再起動 (`/hadou <n>`) を提案する
    - **開始待ち / 保留中** (一覧の末尾): 日付ゲート中。起動も催促も提案しない (開始待ちは `launch-spec` が拒否する)。件数と日付だけ 1 行で触れる。ユーザーが「x/y から」「x/y まで保留」と言ったら、文章を log や waiting_on に書く代わりに `claude-task set <id> start_on=YYYY-MM-DD` / `hold_until=YYYY-MM-DD` で構造に載せる (前倒し・解除は空を代入)
    - **要確認**: running なのに session が終了済み。`claude-task show` の log と prs (`gh pr view` で merge 済みか) を見て、完了していそうなら `done` を、途中なら `/hadou <n>` での再起動を提案する (勝手に done にしない)。PR merge 後に done せず session を閉じたケースが多く、`done` すると worktree / branch の片付けも走る
    - **inbox**: dir 未定のタスク。body から dir を推定し、一意なら `claude-task set <id> dir=<dir>` を実行してよい。曖昧なものはまとめて AskUserQuestion で確認

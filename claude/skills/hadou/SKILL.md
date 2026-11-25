@@ -1,7 +1,7 @@
 ---
 name: hadou
 description: claude-task の小回りの操作をまとめた入口。依頼文を渡すとタスクとして積み、番号 (`/hadou 20 23`) を渡すとそのタスクの session を起動する。「あとでやる」「TODO に積んで」「タスク追加」「T-20 起動して」「積んで起動して」などで使う。どの session からでも呼べる。全体の把握・振り分けは /bankai。
-argument-hint: "<n> [<n> ...] | [type: 分析|作業|依頼|epic] [parent: T-<n>] [dir: <path>] [after: T-<n>,...] [start: YYYY-MM-DD] [hold: YYYY-MM-DD] [p1|p2|p3|p4] [起動まで] <依頼文>"
+argument-hint: "<n> [<n> ...] | [type: 分析|作業|依頼|epic|スケジュール] [cron: "M H DoM Mon DoW"] [parent: T-<n>] [dir: <path>] [after: T-<n>,...] [start: YYYY-MM-DD] [hold: YYYY-MM-DD] [p1|p2|p3|p4] [起動まで] <依頼文>"
 allowed-tools: Bash(claude-task *)
 model: sonnet
 ---
@@ -38,7 +38,8 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
 
 ## Arguments (積む)
 
-- `type: 分析|作業|依頼|epic` — 任意。種別の明示。無ければ Step 1.5 で分類する
+- `type: 分析|作業|依頼|epic|スケジュール` — 任意。種別の明示。無ければ Step 1.5 で分類する
+- `cron: "M H DoM Mon DoW"` — スケジュール種別の実行間隔 (`--cron`、ローカル時刻の 5 フィールド)。「平日 9 時に」「30 分ごとに」等の依頼文からは cron 式に直す (:00 / :30 は避け、ずらした分を使う)
 - `parent: T-<n>` — 任意。所属する epic (epic の session から呼ぶときに付く)
 - `dir: <path>` — 任意。作業ディレクトリ。直後の 1 トークン
 - `after: T-1,T-2` — 任意。先に終わっている必要があるタスク (blocked_by)
@@ -60,6 +61,7 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
    | `work` | 作業 | 実装・修正・設定変更・環境への適用・自分がするレビュー | PR / issue / Slack 報告 |
    | `request` | 依頼 | 他の人にレビュー・作業・回答を頼んで待つ (「〇〇さんに頼んだ」「返事待ち」) | 返答を得て `done` |
    | `epic` | epic | ユースケース単位で複数タスクを束ねる親 (「〇〇まわりをまとめて進める」) | 子がすべて終わったら `done` |
+   | `schedule` | スケジュール | 「定期的に」「毎朝」「〇分ごとに」繰り返す作業。終わりが無い | 完了しない (`drop` のみ)。`--cron` 必須 |
 
    - 迷ったら work。依頼済み (相手に送った後) なら `--waiting-on <相手・URL>` を付ける (status が waiting になる)
    - 1 つの依頼に「分析して、問題があれば直す」が含まれるなら、分析だけを積む (直す作業は分析の結論が出てから分析 session が積む)
@@ -89,7 +91,7 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
 3. **重複確認**: `claude-task ls --all --json | jq -r '.tasks[] | select(.status != "done" and .status != "dropped") | "\(.id)\t\(.title)"'` を見て、同じ内容の未完了タスクがあれば追加せず既存 ID を報告する (内容を足したいなら `claude-task log <id> <追記>`)
 4. **追加**:
    ```bash
-   claude-task add --type <analysis|work|request|epic> [--parent T-<n>] [--dir <dir>] --priority <1-4> [--customer <名前|全体>] [--summary <概要>] [--blocked-by T-1,T-2] [--waiting-on <相手・URL>] [--start-on YYYY-MM-DD] [--hold-until YYYY-MM-DD] --body "<自己完結した依頼文>" -- "<title>"
+   claude-task add --type <analysis|work|request|epic|schedule> [--parent T-<n>] [--dir <dir>] --priority <1-4> [--customer <名前|全体>] [--summary <概要>] [--blocked-by T-1,T-2] [--waiting-on <相手・URL>] [--start-on YYYY-MM-DD] [--hold-until YYYY-MM-DD] [--cron "M H DoM Mon DoW"] --body "<自己完結した依頼文>" -- "<title>"
    ```
    - 引数はシェルのクォートに注意 (依頼文に `"` や `$` が含まれる場合は heredoc で変数に入れてから渡す)
    - 依頼文に日付の待ちがあれば `start:` / `hold:` が無くても `--start-on` / `--hold-until` に載せる (「11/12 以降に merge」→ `--start-on 2026-11-12`、「年末まで返事を待つ」→ `--hold-until 2026-12-31`)。年が無ければ次に来るその日付にする。waiting_on や body の文章だけで日付を持たせない
