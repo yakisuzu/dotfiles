@@ -10,12 +10,13 @@ struct TaskItem: Decodable {
     var parent = "", repo = "", group = "", gate = "", gateNote = "", waitingOn = "", cron = ""
     var priority = 4, keysDone = 0
     var blocking: [String] = []
+    var prs: [String] = []
     var kids: [String] = []
     var kidsOpen: [String] = []
     var kidsDone = 0
 
     enum K: String, CodingKey {
-        case id, title, status, type, live, parent, repo, group, gate, priority, blocking, kids, cron
+        case id, title, status, type, live, parent, repo, group, gate, priority, blocking, kids, cron, prs
         case sessionName = "session_name", sessionId = "session_id", gateNote = "gate_note"
         case waitingOn = "waiting_on", kidsOpen = "kids_open", kidsDone = "kids_done"
     }
@@ -27,6 +28,7 @@ struct TaskItem: Decodable {
         sessionName = s(.sessionName); sessionId = s(.sessionId); waitingOn = s(.waitingOn); cron = s(.cron)
         priority = (try? c.decodeIfPresent(Int.self, forKey: .priority)) ?? 4
         blocking = (try? c.decodeIfPresent([String].self, forKey: .blocking)) ?? []
+        prs = (try? c.decodeIfPresent([String].self, forKey: .prs)) ?? []
         kids = (try? c.decodeIfPresent([String].self, forKey: .kids)) ?? []
         kidsOpen = (try? c.decodeIfPresent([String].self, forKey: .kidsOpen)) ?? []
         kidsDone = (try? c.decodeIfPresent(Int.self, forKey: .kidsDone)) ?? 0
@@ -250,6 +252,7 @@ struct Row: Identifiable {
     var launchable: Bool { taskId != "" && tmuxTarget == nil && ["queued", "inbox", "running", "waiting"].contains(status) }
     var status = ""
     var openByDefault = false
+    var prs: [String] = []   // owner/repo#N
 }
 
 struct TaskSection: Identifiable {
@@ -277,7 +280,7 @@ func buildTaskSections(_ s: Snapshot, reg: [String: RegSession], showNoTmux: Boo
         else if t.status == "waiting", !t.waitingOn.isEmpty { sub.append("📨 " + t.waitingOn + " 待ち") }
         return Row(id: t.id, taskId: t.id, title: t.title, sub: sub.joined(separator: " · "), prio: t.priority,
                    kind: t.type, live: t.status == "running" ? t.live : "", sessionId: t.sessionId, tmuxTarget: tmuxTarget(t.sessionId),
-                   depth: t.type != "epic" && epicIds.contains(t.parent) ? 1 : 0, parentId: t.parent, hasKids: !t.kids.isEmpty, status: t.status)
+                   depth: t.type != "epic" && epicIds.contains(t.parent) ? 1 : 0, parentId: t.parent, hasKids: !t.kids.isEmpty, status: t.status, prs: t.prs)
     }
     // 2 層: 1 層目は区分 (タスク外 / 優先度 1〜4 / 保留)、2 層目は epic とタスク。epic だけ子を畳んで持つ
     //   epic の子は epic の区分に入る。区分は epic 自身の priority (epic に属さないタスクは自分の priority)。
@@ -464,6 +467,12 @@ struct BranchLine: Shape {
     }
 }
 
+func prURL(_ pr: String) -> URL? {
+    let p = pr.split(separator: "#")
+    guard p.count == 2, Int(p[1]) != nil else { return nil }
+    return URL(string: "https://github.com/\(p[0])/pull/\(p[1])")
+}
+
 struct RowView: View {
     let row: Row
     @ObservedObject var model: Model
@@ -495,6 +504,13 @@ struct RowView: View {
                 if !row.sub.isEmpty { Text(row.sub).font(Font.caption.monospaced()).foregroundColor(.secondary).lineLimit(1) }
             }
             Spacer(minLength: 4)
+            ForEach(row.prs, id: \.self) { pr in
+                if let u = prURL(pr) {
+                    Button { NSWorkspace.shared.open(u) } label: {
+                        Text("#" + (pr.split(separator: "#").last.map(String.init) ?? pr)).font(Font.caption.monospaced()).foregroundColor(.accentColor)
+                    }.buttonStyle(.plain).help(pr)
+                }
+            }
             if !liveLabel(row.live).isEmpty { Text(liveLabel(row.live)).font(Font.caption.monospaced()).foregroundColor(.secondary) }
             if !row.taskId.isEmpty { Text(row.taskId).font(Font.caption.monospaced()).foregroundColor(.secondary) }
           }
