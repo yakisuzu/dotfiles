@@ -32,7 +32,6 @@ esac
 #########################
 
 [ -f ~/.bashrc ] && . ~/.bashrc
-[[ ! "$PATH" =~ dotfiles ]] && export PATH="$PATH:~/dotfiles/bin"
 
 if [[ "$IS_INTERACTIVE" == "true" ]]; then
   echo ----

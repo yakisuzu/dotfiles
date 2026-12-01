@@ -81,7 +81,7 @@ func readRegistry() -> [String: RegSession] {
 
 // MARK: - 外部コマンド
 
-let toolPath = "/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/homebrew/opt/findutils/libexec/gnubin:/opt/homebrew/opt/gnu-sed/libexec/gnubin:/opt/homebrew/opt/grep/libexec/gnubin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+let toolPath = "/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/homebrew/opt/findutils/libexec/gnubin:/opt/homebrew/opt/gnu-sed/libexec/gnubin:/opt/homebrew/opt/grep/libexec/gnubin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:" + NSHomeDirectory() + "/dotfiles/bin"
 
 @discardableResult
 func run(_ exe: String, _ args: [String]) -> (out: String, ok: Bool) {

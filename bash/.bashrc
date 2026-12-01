@@ -12,6 +12,11 @@ export LESSCHARSET=utf-8
 export GOPATH=~/work/go
 [[ ! "$PATH" =~ work/go ]] && export PATH="$PATH:$GOPATH/bin"
 
+# dotfiles/bin (claude-task 等)
+# .bash_profile ではなく .bashrc に置く: Claude Code の Bash tool は .bashrc のみ読むため。
+# tilde は引用符内で展開されないので $HOME を使う (リテラル "~" は bash 以外の exec で解決されない)
+[[ ":$PATH:" != *":$HOME/dotfiles/bin:"* ]] && export PATH="$PATH:$HOME/dotfiles/bin"
+
 export DOCKER_BUILDKIT=1
 export COMPOSE_DOCKER_CLI_BUILD=1
 export LESS='-x2 -FRX'
