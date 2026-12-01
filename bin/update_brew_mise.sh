@@ -2,6 +2,8 @@
 
 brew upgrade
 brew upgrade --cask
+# auto_updates の cask は --greedy を付けないと上がらない (sudo の password を聞かれる)
+brew upgrade --cask --greedy gcloud-cli
 mise plugins update
 
 # conf

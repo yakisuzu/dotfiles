@@ -45,7 +45,7 @@ brew install claude-code gemini-cli
 brew install bash-completion
 
 # cloud infra
-brew install awscli google-cloud-sdk
+brew install awscli gcloud-cli
 
 # gcp
 curl -o cloud_sql_proxy https://dl.google.com/cloudsql/cloud_sql_proxy.darwin.amd64
@@ -59,7 +59,7 @@ exit
 ```
 # ver確認
 mise ls-remote java | grep corretto
-mise ls-remote node 24 | tail -3
+mise ls-remote node 26 | tail -3
 mise ls-remote python | tail -3
 
 # global ver は dotfiles 外 (~/.config/mise/config.toml) で管理
