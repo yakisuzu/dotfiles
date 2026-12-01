@@ -118,6 +118,7 @@
 - ビルド: `bin/claude-task-gui/build.sh` (Command Line Tools の swiftc のみ。Xcode 不要)。`~/Applications/ClaudeTaskGUI.app` ができる。コードを変えたら再実行し、起動中なら終了してから開き直す。
 - 起動: `open ~/Applications/ClaudeTaskGUI.app` (Finder / Spotlight からも可)。自動起動は設定していない。
 - 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 / 保留 / スケジュール)、2 層目は epic とタスクで、epic だけ子を開閉できる。区分は Slack 報告 (`ls --slack`) と同じ規則で、epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る。
+- 下部の「起動済み session 一覧」で、区分をやめて生きた session だけを入力待ち → 実行中 → 待機の順に平らに並べる (「tmux 外の session も表示」と同じ位置のトグル。タスクの有無を問わない)。
 - 行のクリックで、生きた session の tmux pane へ移動する。session の無いタスクは ▶ で tmux に window を起動する (tmux に attach した端末が必要)。
 - `ls --json` の形を変えたら `main.swift` の Decodable も合わせる。
 

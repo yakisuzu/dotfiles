@@ -349,6 +349,20 @@ func buildTaskSections(_ s: Snapshot, reg: [String: RegSession], showNoTmux: Boo
     return out.filter { !$0.rows.isEmpty }
 }
 
+/// 起動済み (生きた) session だけを、タスクの区分に関係なく 1 つの一覧に平らにする。入力待ち → 実行中 → 待機の順。
+func liveSessionList(_ sections: [TaskSection], showNoTmux: Bool) -> [TaskSection] {
+    func rank(_ l: String) -> Int { ["waiting": 0, "busy": 1, "idle": 2][l] ?? 3 }
+    var seen = Set<String>()
+    var rows: [Row] = []
+    for r in sections.flatMap({ $0.rows }) where rank(r.live) < 3 && (showNoTmux || r.tmuxTarget != nil) && seen.insert(r.sessionId).inserted {
+        var x = r
+        x.depth = 0; x.parentId = ""; x.hasKids = false; x.isLastKid = false
+        rows.append(x)
+    }
+    rows.sort { rank($0.live) < rank($1.live) }
+    return rows.isEmpty ? [] : [TaskSection(title: "起動済み session", rows: rows, collapsedByDefault: false)]
+}
+
 // MARK: - Model
 
 final class Model: ObservableObject {
@@ -361,6 +375,7 @@ final class Model: ObservableObject {
     @Published var ordering = false   // @State は CLT 単体だと macro plugin が無くビルドできないので Model に持つ
     @Published var orderText = ""
     @Published var showNoTmux = false { didSet { refresh() } }
+    @Published var liveOnly = false { didSet { refresh() } }   // true: 起動済み session の一覧に切り替える
     private var timer: Timer?
 
     func isEpicOpen(_ r: Row) -> Bool { expanded[r.id] ?? r.openByDefault }
@@ -371,7 +386,7 @@ final class Model: ObservableObject {
     }
 
     func refresh() {
-        let showNoTmux = self.showNoTmux
+        let showNoTmux = self.showNoTmux, liveOnly = self.liveOnly
         DispatchQueue.global(qos: .utility).async {
             let r = run(taskBin, ["ls", "--json"])
             let reg = readRegistry()
@@ -379,6 +394,7 @@ final class Model: ObservableObject {
             var err = ""
             if let snap = try? JSONDecoder().decode(Snapshot.self, from: Data(r.out.utf8)) {
                 secs = buildTaskSections(snap, reg: reg, showNoTmux: showNoTmux)
+                if liveOnly { secs = liveSessionList(secs, showNoTmux: showNoTmux) }
             } else {
                 err = "claude-task ls --json を読めない (\(taskBin))"
             }
@@ -433,6 +449,21 @@ func prioLabel(_ p: Int) -> String { ["", "復旧", "優先", "目標", "その�
 func prioColor(_ p: Int) -> Color { [.clear, .red, .orange, .blue, .gray][min(max(p, 0), 4)] }
 func kindIcon(_ k: String) -> String { ["analysis": "🔍", "work": "🔧", "request": "📨", "epic": "📦", "schedule": "⏰", "session": "💬"][k] ?? "" }
 
+/// epic の子の枝線。縦棒は epic の開閉 chevron (幅 14) の真下。最後の子は中央で止めて └ にする。
+/// GeometryReader だと LazyVStack の再利用・開閉アニメーション中に寸法が古いまま残って崩れるため、Shape で描く
+struct BranchLine: Shape {
+    var isLast: Bool
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let x: CGFloat = 17, mid = r.midY
+        p.move(to: CGPoint(x: x, y: r.minY))
+        p.addLine(to: CGPoint(x: x, y: isLast ? mid : r.maxY))
+        p.move(to: CGPoint(x: x, y: mid))
+        p.addLine(to: CGPoint(x: x + 28, y: mid))
+        return p
+    }
+}
+
 struct RowView: View {
     let row: Row
     @ObservedObject var model: Model
@@ -441,11 +472,8 @@ struct RowView: View {
           // 行本体 (epic では開閉のタップ領域)。右端の起動ボタンはタップ領域の外に置く
           HStack(spacing: 8) {
             if row.depth > 0 {
-                // ├─ の縦棒を epic の丸印 (14 + 8 = 22pt) の真下に置く
-                HStack(spacing: 0) {
-                    Spacer().frame(width: 22)
-                    Text(row.isLastKid ? "└─" : "├─").foregroundColor(.secondary).lineLimit(1).fixedSize().frame(width: 16, alignment: .leading)
-                }
+                // 枝線は行の背景に Path で描く (文字だと行間の padding で縦棒が途切れ、フォント差で幅もずれる)
+                Spacer().frame(width: 38)
             } else if row.kind == "epic" {
                 Button { model.expanded[row.id] = !model.isEpicOpen(row) } label: {
                     Image(systemName: model.isEpicOpen(row) ? "chevron.down" : "chevron.right").font(.caption2)
@@ -482,6 +510,7 @@ struct RowView: View {
             .help(row.tmuxTarget != nil ? "tmux の session に移動" : row.launchable ? "tmux に window を起動して開始" : "")
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(row.depth > 0 ? BranchLine(isLast: row.isLastKid).stroke(Color.secondary.opacity(0.6), lineWidth: 1) : nil)
         .background(model.hoverId == row.id ? Color.primary.opacity(0.06) : Color.clear)
         .contentShape(Rectangle())
         .onHover { if $0 { model.hoverId = row.id } else if model.hoverId == row.id { model.hoverId = "" } }
@@ -518,7 +547,7 @@ struct ContentView: View {
             }.padding(8)
             Divider()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: []) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(model.sections) { s in
                         let rows = filtered(s)
                         if !rows.isEmpty {
@@ -546,6 +575,8 @@ struct ContentView: View {
                 Text(model.error.isEmpty ? model.message : model.error)
                     .font(.caption).foregroundColor(model.error.isEmpty ? .secondary : .red).lineLimit(1)
                 Spacer()
+                Toggle("起動済み session 一覧", isOn: $model.liveOnly).toggleStyle(.checkbox).controlSize(.small)
+                    .help("タスクの区分をやめて、生きている session だけを入力待ち → 実行中 → 待機の順に並べる")
                 Toggle("tmux 外の session も表示", isOn: $model.showNoTmux).toggleStyle(.checkbox).controlSize(.small)
                 Button("更新") { model.refresh() }.controlSize(.small)
             }.padding(.horizontal, 10).padding(.vertical, 5)
