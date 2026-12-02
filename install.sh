@@ -102,7 +102,7 @@ COPY_NOT_EXISTS "$PWD/claude/CLAUDE.local.md" "$HOME/.claude/CLAUDE.local.md"
 echo --------------------
 echo init codex
 mkdir -p "$HOME/.codex"
-LINK_OVERRIDE "$PWD/codex/personal.config.toml" "$HOME/.codex/personal.config.toml"
+COPY_NOT_EXISTS "$PWD/codex/config.toml" "$HOME/.codex/config.toml"
 
 unset LINK_OVERRIDE
 unset MERGE_JSON

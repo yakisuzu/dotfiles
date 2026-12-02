@@ -11,7 +11,9 @@ fi
 #mise use -g python@3.15
 # 非interactive は shims のみで環境変数が設定されないため、global ver に合わせて固定
 MISE_INSTALLS="${MISE_DATA_DIR:-$HOME/.local/share/mise}/installs"
-[[ "$IS_INTERACTIVE" != "true" ]] && export JAVA_HOME="$MISE_INSTALLS/java/corretto-21"
+if [[ "$IS_INTERACTIVE" != "true" && -d "$MISE_INSTALLS/java/corretto-21" ]]; then
+  export JAVA_HOME="$MISE_INSTALLS/java/corretto-21"
+fi
 
 # PATH
 ## mysql
@@ -32,9 +34,7 @@ if [[ "$IS_INTERACTIVE" == "true" ]]; then
   echo ------
 fi
 #gcloud config configurations activate default
-if [[ "$IS_INTERACTIVE" == "true" ]]; then
-  #gcloud config configurations list
-fi
+#gcloud config configurations list
 
 # kubectl
 if [[ "$IS_INTERACTIVE" == "true" ]]; then
@@ -43,6 +43,4 @@ if [[ "$IS_INTERACTIVE" == "true" ]]; then
   echo -------
 fi
 #kubectl config use-context docker-desktop
-if [[ "$IS_INTERACTIVE" == "true" ]]; then
-  #kubectl config get-contexts
-fi
+#kubectl config get-contexts
