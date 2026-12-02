@@ -540,7 +540,7 @@ struct ContentView: View {
     /// epic の子は epic が畳まれていると隠す。検索中は一致した行と、その子を持つ epic / 一致した epic の子を出す
     func filtered(_ s: TaskSection) -> [Row] {
         let q = model.query.lowercased()
-        func hit(_ r: Row) -> Bool { (r.title + r.sub + r.taskId).lowercased().contains(q) }
+        func hit(_ r: Row) -> Bool { (r.title + r.sub + r.taskId + " " + r.prs.joined(separator: " ")).lowercased().contains(q) }
         if q.isEmpty {
             let epics = Dictionary(s.rows.filter { $0.kind == "epic" }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             return s.rows.filter { r in
@@ -557,7 +557,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                TextField("検索 (タイトル / session / repo / T-n)", text: $model.query).textFieldStyle(.roundedBorder)
+                TextField("検索 (タイトル / session / repo / T-n / PR)", text: $model.query).textFieldStyle(.roundedBorder)
                 Button { model.ordering = true } label: { Image(systemName: "plus") }
                     .help("指示を書いて単独の session を起動する (単発で終わる / 内容次第で session 自体がタスク・epic になる)")
             }.padding(8)
