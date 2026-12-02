@@ -14,7 +14,7 @@
 
 - **決定**: `~/.claude/plans/.tasks/T-<n>.json` を正とし、書き込みは `claude-task` 経由に限定する。
 - **理由**: skill ごとに LLM が直接ファイルを書くと、表記ゆれ (status の値など) と同時書き込みによる破損が起きる。スキーマ・状態遷移・採番を script に固定すれば、その上の skill は自由に足せる (plan INDEX を shell で決定的に生成するのと同じ思想)。
-- **JSON を選んだ理由**: 当初は plan file に揃えて md + frontmatter を検討したが、bash/awk の frontmatter パースは壊れやすい。jq で読み書きできる JSON にし、人間は `claude-task show` / `ls` で読む。
+- **JSON を選んだ理由**: md + frontmatter は bash/awk のパースが壊れやすいため使わず、jq で読み書きできる JSON にする。人間は `claude-task show` / `ls` で読む。
 - **保存場所**: `~/.claude/tasks/` は Claude Code 本体が使用中のため避け、`.active` / `.deps` と並ぶ `~/.claude/plans/.tasks/` に置く。dotfiles の git 管理外。
 - **排他**: 全書き込みを単一の mkdir ロック下で実行し、tmp + mv で置き換える。60 秒超のロックは残骸とみなして奪う。
 
@@ -25,7 +25,7 @@
 - **理由**: 導出できる値を保存すると実態とずれる。session-deps v3 と同じ方針。idle をそのまま「ユーザーの番」と表示するのは近似 (単に作業が終わっただけの idle もある)。
 - **title は人に伝える名前**: 日本語 10-30 字の短い名詞句で、issue 番号・repo 名は入れない (repo は表示時に導出、番号は body)。`/bankai` の報告文ではタスクを番号ではなく title で呼ぶ (番号だけではユーザーに伝わらない)。CLI は長さの目安外を警告のみ (adopt の仮 title が session 名になるため拒否しない)、title 変更は旧値を log に残す。
 - **priority は作業の分類**: 1 復旧 (アラート・脆弱性・テスト復旧) / 2 優先 (問い合わせ・レビュー) / 3 目標 (月目標・顧客約束を含む戦略的作業。表示ラベルは「3 月」と読まれないよう「目標」) / 4 その他 (今ではない)。4 は `/bankai` が起動を提案しない (着手には目標への格上げ調整が要るため)。CLI の既定は 4 (未分類を急ぎ扱いしない)。優先度変更は旧値を log に残す。
-- **customer / summary は報告用** (epic の子は epic の summary / customer で段落を作る。§9): Slack 報告の相手 (チーム) にとってタスク番号・session・作業状態や細かいタスク名は意味がなく、知りたいのは「どの優先度で、どのお客さんの、どの機能を進めているか」。そのため `ls --slack` は優先度で見出しを切り (epic の子は子自身の priority ではなく epic の priority の段にまとめる。子の priority は段落内の並びにだけ使う。そうしないと子の優先度がばらける epic の見出しが複数の段に重複する)、summary (機能) ごとに「お客さん名: 概要」の段落を出す。段落内のタスクは依存 (blocked_by) が分かるように、待っているタスクを待ち先の下に字下げして並べる (段落外の待ち先は「(「…」の後)」)。タスクが 1 件だけで段落外の待ちも無い段落は見出し行だけにする。表示するタスクが 0 件の段・段落は見出しも出さない (inbox の dir 未定は未振り分けなので報告に出さない)。customer は特定顧客に紐づかない作業を「全体」、未確認を空 (表示「未確認」) として区別する。
+- **customer / summary は報告用** (epic の子は epic の summary / customer で段落を作る。§9): Slack 報告の相手 (チーム) にとってタスク番号・session・作業状態や細かいタスク名は意味がなく、知りたいのは「どの優先度で、どのお客さんの、どの機能を進めているか」。そのため `ls --slack` は優先度で見出しを切り (epic の子は子自身の priority ではなく epic の priority の段にまとめる。子の priority は段落内の並びにだけ使う。そうしないと子の優先度がばらける epic の見出しが複数の段に重複する)、summary (機能) ごとに「お客さん名: 概要」の段落を出す。段落内のタスクは依存 (blocked_by) が分かるように、待っているタスクを待ち先の下に字下げして並べる (段落外の待ち先は「(「…」の後)」)。タスクが 1 件だけで段落外の待ちも無い段落は見出し行だけにする。優先度 4 (その他) は段落に展開せず、優先度 3 の段の後に「4 その他 N件」の 1 行へ畳む (N は epic を子の数に関わらず 1、epic に属さないタスクを 1 タスク 1 として数えた単純カウント)。保留は優先度を問わず末尾の保留の段に出す。表示するタスクが 0 件の段・段落は見出しも出さない (inbox の dir 未定は未振り分けなので報告に出さない)。customer は特定顧客に紐づかない作業を「全体」、未確認を空 (表示「未確認」) として区別する。
 - **ID に分類を入れない理由**: 追加時点では dir 未定のことがあり、複数 repo 跨ぎや途中移動もある。分類 (group / repo) は表示時に dir から導出し、一覧の各行に `[group/repo]` として出す。
 
 ## 4. 秘書は常駐しない
@@ -37,9 +37,9 @@
 
 ## 5. 起動は番号指定だけ。小回りは hadou、全体は bankai
 
-- **決定**: 起動は `/hadou <n> [<n> ...]` の番号指定 (と、`/hadou <依頼文> 起動まで` で積んだ直後) だけ。空き枠を数えて複数を自動起動する機能 (旧 `/bankai go` / `claude-task next --auto` / `CLAUDE_TASK_MAX_RUNNING`) は持たない。
+- **決定**: 起動は `/hadou <n> [<n> ...]` の番号指定 (と、`/hadou <依頼文> 起動まで` で積んだ直後) だけ。空き枠を数えて複数を自動起動する機能は持たない。
 - **命名**: BLEACH の破道 (鬼道のうち番号で唱える攻撃の小技) と卍解 (全力の大技) に倣う。積む・番号で起動するといった小回りの操作はすべて `/hadou`、全体の把握と振り分けは `/bankai`。tmux window の起動処理は裏方の `/delegate` に置き、ユーザーの入口には出さない。
-- **理由**: 何件起動するかはユーザーが決めればよく、「n 件起動」は `hadou n1 n2 n3` の個別指定で足りる。自動起動の上限は件数の判断を LLM から外すために必要だったが、自動起動自体をやめれば上限も要らない。bankai から起動を外すことで、「状況を聞いたら session が立ち上がった」という予期しない副作用も無くなる。
+- **理由**: 何件起動するかはユーザーが決めればよく、「n 件起動」は `hadou n1 n2 n3` の個別指定で足りる。自動起動しないので、件数の上限 (件数の判断を LLM から外すための仕組み) も持たない。bankai から起動を外すことで、「状況を聞いたら session が立ち上がった」という予期しない副作用も無くなる。
 - **入力の判定**: 全トークンが番号 (`20` / `T-20`) なら起動、それ以外は依頼文として積む。数字で始まる依頼文 (「3件のバグを直して」) を誤って起動しないよう、判定は「全トークンが番号か」で行う。
 
 ## 6. タスク外 session も追う
@@ -59,9 +59,9 @@
 
 - **決定**: タスク起動時の dir は常に本体 repo のルート (信頼済み dir)。worktree は子 session が起動直後に `EnterWorktree (name: task-<n>)` で自分で切る。この指示と起動 dir は `claude-task launch-spec` が決定的に生成し、hadou / delegate は組み立てない。
 - **理由**: 先に worktree を切って新 dir で起動すると、dir ごとに信頼確認ダイアログが出て起動が止まる。また子 session が CLAUDE.md の Worktree Rule に従って `/wt` で確認を求めると止まるため、指示文で確認不要と明示する。
-- **掃除処理との両立**: `init-session.sh` は未変更の `worktree-*` を自動削除するため、並列起動では「EnterWorktree した直後の、まだ未変更の worktree」を別 session の SessionStart が消しうる。生きている session (registry の pid が生存) の cwd が中にある worktree は削除対象から外す。registry の cwd は EnterWorktree 後の worktree パスに追従することを確認済み。
+- **掃除処理との両立**: `init-session.sh` は未変更の `worktree-*` を自動削除するため、並列起動では「EnterWorktree した直後の、まだ未変更の worktree」を別 session の SessionStart が消しうる。生きている session (registry の pid が生存) の cwd が中にある worktree は削除対象から外す。registry の cwd は EnterWorktree 後の worktree パスに追従する。
 - **repo ルートの解決**: 通常 repo / worktree は git-common-dir (`<repo>/.git`) の親。submodule は common dir の `core.worktree` から本体側のチェックアウト位置を引く (toplevel を使うと submodule 内 worktree で worktree 自身を返す)。
-- EnterWorktree は origin の default branch を基点にするため、local の未 push commit は worktree に含まれない (観測: dotfiles で main が origin より先行していたとき、worktree は origin 側の commit から作られた)。
+- EnterWorktree は origin の default branch を基点にするため、local の未 push commit は worktree に含まれない。
 - **完了時の片付け**: `claude-task done` / `drop` はタスクの repo ルートで `delete_git_merged_branch.sh` を実行し、merge 済み branch とその worktree を消す。片付けを session の記憶に頼らず done に結びつけることで、担当 session が done し忘れて閉じても、後で bankai やユーザーが done した時点で片付く。呼び出し元の cwd が worktree 内のときは自分の cwd を消さないよう実行せず、`ExitWorktree` (keep) で抜けてからの実行を案内する。merge 判定は `git branch --merged` のため、squash merge された branch は対象外 (残る)。
 
 ## 9. 種別 (type) と epic
@@ -80,7 +80,7 @@
 - **epic の session は振り分けと進捗のルート**: epic は成果物を作る session ではなく、ユースケースごとに起動する親 session。`claude-task tree` で子と依存を把握し、子は epic の session から `/hadou parent: <epic> ...` で積み、着手できる子の起動 (`/hadou <n>`) をユーザーに提案する。自分では実装しない。そのため epic の queued は「着手可」ではなく「親 session が未起動」を意味し、一覧では通常タスクの「起動可能」と分けて「親 session 未起動」と出す (子が全部進行中でも epic の session は起動してよい)。done 後の「起動可能になったタスク」にも epic は出さない。
 - **epic は 1 段、子が parent を持つ**: 子一覧を epic 側に保存すると parent と二重管理になるため、子の parent だけを保存し、子一覧・進捗は導出する。入れ子は持たない (tree と Slack 段落が 1 対 1 で単純)。epic 内の順序 (B の後に C) は既存の blocked_by で表し、`claude-task tree` が epic 内の最初の待ち先の下に字下げして見せる。
 - **summary は epic に統合**: 機能ごとの段落 (summary) と epic は同じ「ユースケースのまとまり」を表すため、epic の子は epic 単位で Slack 段落を作る。summary は epic の見出しと、epic に属さないタスクの段落にだけ使う。既存の summary のまとまりは `/bankai` が epic 化を提案する (自動移行はしない)。
-- **後方互換**: 種別追加前の JSON は書き換えず、読むときに `type: work` などの既定値で補う (`JQ_NORM`)。
+- **既定値**: `type` などが無い JSON は書き換えず、読むときに `type: work` などの既定値で補う (`JQ_NORM`)。
 
 - **schedule (常設のスケジュール)**: done せず drop だけで閉じる 5 つ目の種別。local の定期実行を task 管理の一覧に載せるために分けた。
   - **前提 (local の cron の制約)**: Claude Code の `CronCreate` は session 内のメモリにだけ持ち (durable は無効)、REPL が idle のときだけ発火し、recurring は登録から 7 日で自動失効する。つまり「session を起動している間だけ回る」。定期実行を永続化するのではなく、「session を立てたままにする」ことを task 管理の対象にした。
@@ -98,15 +98,15 @@
 - **2 種類に分けた理由**: 意味が違う。開始日は「その日まで完全停止、当日から通常のタスクに戻る」で人の判断は要らない (例: リリース後に merge する PR)。保留期限は「その日まで催促も起動提案もしないが、当日が来たら人が決める」リマインダー (例: 顧客のフィードバック待ちを年末まで待つ)。前者は期限が来たら黙って「起動可能」に現れ、後者は期限が来たら「保留期限到来 (要判断)」として一覧の先頭に出て、催促する / done にする / `hold_until=` で延ばす のいずれかを人が決めるまで残る。
 - **ゲート中の扱い**: 一覧の通常セクション (起動可能・依頼中・要確認・ブロック中) から外し、末尾の「開始待ち」「保留中」に日付付きで出す。`launch-spec` は開始待ちを拒否する (`/hadou <n>` でも起動しない。前倒しは `start_on=` で外す)。保留中は起動できる (催促文の作成など)。session が生きている running (返事待ち / 実行中) はゲートより優先して表示する (起動してしまったものは実態を見せる)。
 - **Slack 報告**: ゲート中のタスクは優先度の段から外し、末尾の「保留」の段に同じ段落形式 (「お客さん名: 概要」) で、タスクごとに「(M/D から)」「(M/D まで保留)」を添えて出す。チームにとって「今は動いていない。いつから動く」が分かればよく、優先度の段に混ざると進行中に見える。
-- **理由 (文章で代用しない)**: 以前は waiting_on や log に「12/31 まで保留」と書いていたが、`/bankai` が催促を提案するか・`/hadou` が起動してよいかを文章から読む形になり、判定がぶれる。日付を構造に持てば CLI が決定的に判定し、期限到来も自動で先頭に出る。
-- **後方互換**: 2 キー追加前の JSON は書き換えず、読むときに空で補う (`JQ_NORM`)。今日の日付は `CLAUDE_TASK_TODAY` で差し替えられる (テスト用)。
+- **理由 (文章で代用しない)**: waiting_on や log に「12/31 まで保留」と文章で書くと、`/bankai` が催促を提案するか・`/hadou` が起動してよいかを文章から読む形になり、判定がぶれる。日付を構造に持てば CLI が決定的に判定し、期限到来も自動で先頭に出る。
+- **既定値**: 2 キーが無い JSON は書き換えず、読むときに空で補う (`JQ_NORM`)。今日の日付は `CLAUDE_TASK_TODAY` で差し替えられる (テスト用)。
 
 ## 11. 閉じたタスクは一覧に残さない
 
 - **決定**: `done` / `drop` した時点でタスクのファイルを消す。`.tasks/` 直下にあるのは未完了のタスクだけ。閉じたタスクは `.tasks/closed/<id>.json` に最小限 (title・種別・status・parent・blocked_by・prs・session・dir・閉じた日時) だけ残し、7 日で消す。
 - **closed は ID で 1 件だけ引く**: 一覧系 (`ls` / `tree`) は closed を読まない。`show` / `line` は未完了に無いときだけ `closed/<id>.json` を読み、statusline は `closed/by-session/<session_id>` (ID への索引) から引く。全件を走査する経路を作らないので、溜まっても速度に影響しない。目的は、閉じたあとも担当 session の statusline に「何のタスクだったか」を出すことと、依存・PR を後から確かめられること。7 日は session が生きている期間の目安で、古い記録は `done` のたびに消す。
 - **body・log・result は残さない**: 容量の大半で、どの表示からも参照しない。archive (全文の保管) は作らない。
-- **一覧に残さない理由**: 一覧・statusline は表示のたびに全タスクを読んで導出する。閉じたタスクを残すと件数とともに読み込みが増え続け、実際に 340 件 (うち閉じたもの 270 件) で jq への引数渡しが OS の引数長上限を超えて一覧が落ちた。全文を archive に移しても溜まり続ける場所が変わるだけ。
+- **一覧に残さない理由**: 一覧・statusline は表示のたびに全タスクを読んで導出する。閉じたタスクを残すと件数とともに読み込みが増え続け、数百件で jq への引数渡しが OS の引数長上限を超えて一覧が落ちる。全文を archive に移しても溜まり続ける場所が変わるだけ。
 - **知見は plan に置く**: context の把握は plan (と issue / PR) が主で、タスクは作業の入れ物。タスクを消して失われる知見があるなら、それは plan に書くべきものが書かれていない。分析の結論は done の前に `research-<topic>.md` か issue に書き、done にはその場所を渡す (result は出力に出るだけで保存しない)。
 - **消えても壊れないための扱い**: 存在しない `blocked_by` は完了済みとして扱う (待ち先が消えたら起動可能になる)。epic の進捗 (子 n/m 完了) は子から導出できなくなるため、子を閉じるたびに epic の `kids_done` を 1 足して分子に使う。ID は `.seq` の連番で、消しても再利用しない。
 - **検査は 1 つだけ**: 分析の `done` は、result が 100 字を超えるのに URL も plan のファイル名 (`research-<topic>.md` 等) も含まなければ拒否する。書く場所の判断は LLM、書いたかの確認は script という分担。plan への自動追記 (topic の判断を script に持たせる)、他の種別への検査 (PR や返答が記録になる)、plan の中身の検査はしない。local のタスク管理なので完璧は狙わない。
@@ -115,14 +115,14 @@
 ## 12. 一覧 GUI (bin/claude-task-gui)
 
 - `claude-task ls --json` を 3 秒ごとに読み直して表示するだけの SwiftUI アプリ。状態は持たない (導出する方針に揃える)。
-- ビルド: `bin/claude-task-gui/build.sh` (Command Line Tools の swiftc のみ。Xcode 不要)。`~/Applications/ClaudeTaskGUI.app` ができる。コードを変えたら再実行し、起動中なら終了してから開き直す。
+- ビルド: `bin/claude-task-gui/build.sh` (Command Line Tools の swiftc のみ。Xcode 不要)。`~/Applications/ClaudeTaskGUI.app` ができる。コードを変えたら再実行し、起動中なら終了してから開き直す。Slack 報告の形式 (優先度 4 を件数に畳む、スケジュールを出さない等) には揃えず、一覧用に全区分を出す。
 - 起動: `open ~/Applications/ClaudeTaskGUI.app` (Finder / Spotlight からも可)。自動起動は設定していない。
-- 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 / 保留 / スケジュール)、2 層目は epic とタスクで、epic だけ子を開閉できる。区分は Slack 報告 (`ls --slack`) と同じ規則で、epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る。
+- 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 (その他を含む) / 保留 / スケジュール)、2 層目は epic とタスクで、epic だけ子を開閉できる。epic・保留の振り分け規則は Slack 報告 (`ls --slack`) と同じで、epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る。
 - 下部の「起動済み session 一覧」で、区分をやめて生きた session だけを入力待ち → 実行中 → 待機の順に平らに並べる (「tmux 外の session も表示」と同じ位置のトグル。タスクの有無を問わない)。
 - 行のクリックで、生きた session の tmux pane へ移動する。session の無いタスクは ▶ で tmux に window を起動する (tmux に attach した端末が必要)。
 - `ls --json` の形を変えたら `main.swift` の Decodable も合わせる。
 
-## 13. 今後 (Phase 3)
+## 13. 未実装
 
 - claude-session-deps の graph にタスク層を足す。PR が merge されたらタスクを done 候補として表示する。
 - `.deps` の pr/remote 宣言をタスクの `blocked_by` に吸収する。
