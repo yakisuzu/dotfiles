@@ -74,6 +74,13 @@ def handle_start(data_dir: Path) -> int:
             "-v",
             f"{data_dir}:/home/user/.local/share/AivisSpeech-Engine-Dev",
             AIVIS_IMAGE,
+            "gosu",
+            "user",
+            ".venv/bin/python",
+            "./run.py",
+            "--host",
+            "0.0.0.0",
+            "--disable_sentry",
         ]
     )
     if result.returncode == 0:
@@ -101,7 +108,11 @@ def main() -> int:
         default=os.environ.get("AIVIS_SPEAKER") or "",
         help="話者名",
     )
-    parser.add_argument("--style", default=DEFAULT_STYLE, help="スタイル名")
+    parser.add_argument(
+        "--style",
+        default="",
+        help=f"スタイル名 (未指定時は {DEFAULT_STYLE}、無ければ話者の先頭スタイル)",
+    )
     parser.add_argument("--list", action="store_true", help="利用できる話者名・スタイル名・IDを表示")
     parser.add_argument("--start", action="store_true", help="AivisSpeech Docker コンテナを起動（未作成なら作成）")
     parser.add_argument(
@@ -145,17 +156,29 @@ def main() -> int:
                 sys.exit("利用できる話者が見つかりません。AivisSpeech Engine のモデルを確認してください。")
             speaker_name = styles[0][0]
 
-        matches = [
-            style_id
+        style_name = args.style.strip()
+        speaker_styles = [
+            (style, style_id)
             for speaker, style, style_id in styles
-            if (speaker, style) == (speaker_name, args.style)
+            if speaker == speaker_name
         ]
-        if len(matches) != 1:
-            sys.exit(
-                f"話者「{speaker_name}」の「{args.style}」を特定できません。--list で確認してください。"
-            )
+        if not speaker_styles:
+            sys.exit(f"話者「{speaker_name}」が見つかりません。--list で確認してください。")
 
-        params = {"speaker": matches[0]}
+        if style_name:
+            matches = [style_id for style, style_id in speaker_styles if style == style_name]
+            if len(matches) != 1:
+                sys.exit(
+                    f"話者「{speaker_name}」の「{style_name}」を特定できません。--list で確認してください。"
+                )
+            selected_style_id = matches[0]
+        else:
+            default_matches = [
+                style_id for style, style_id in speaker_styles if style == DEFAULT_STYLE
+            ]
+            selected_style_id = default_matches[0] if default_matches else speaker_styles[0][1]
+
+        params = {"speaker": selected_style_id}
         query = request(base, "audio_query", query={**params, "text": message.strip()})
         audio = request(base, "synthesis", query=params, body=query)
         with TemporaryDirectory(prefix="aivis-") as directory:
