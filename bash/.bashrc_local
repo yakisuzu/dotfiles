@@ -45,9 +45,10 @@ fi
 #kubectl config use-context docker-desktop
 #kubectl config get-contexts
 
-# TTS (Claude Code / Codex 音声報告)
+# TTS (Claude Code / Codex / AGY 音声報告)
 # export CLAUDE_SAY_ENABLED=false
 # export CODEX_SAY_ENABLED=false
+# export AGY_SAY_ENABLED=false
 # export TTS_ENGINE=           # aivis | voicevox | say (空なら say)
 # export TTS_MODEL=            # wrap層LLM: backend[:model] (例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / none)
 # export TTS_CHARACTER_SHEET=  # キャラシートのパス (空なら ~/dotfiles/tts/character.md)

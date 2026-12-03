@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Antigravity (agy) Stop hook -> detached tts-say launcher.
+
+AGY の Stop フックは同期実行のため、transcript.jsonl から最後のモデル応答を抽出したら
+tts-say をバックグラウンドで切り離して起動し、即座に {"decision": "stop"} を返します。
+"""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def finish_stop() -> int:
+    print(json.dumps({"decision": "stop"}))
+    return 0
+
+
+def extract_last_model_response(transcript_path: Path) -> str:
+    # transcript_full.jsonl が隣にあれば未省略版を優先
+    full_path = transcript_path.with_name("transcript_full.jsonl")
+    target = full_path if full_path.is_file() else transcript_path
+    if not target.is_file():
+        return ""
+
+    try:
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+
+    for line in reversed(lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (
+            entry.get("source") == "MODEL"
+            and entry.get("type") == "PLANNER_RESPONSE"
+            and isinstance(entry.get("content"), str)
+            and entry["content"].strip()
+        ):
+            return entry["content"].strip()
+    return ""
+
+
+def resolve_tts_say() -> str | None:
+    local_bin = Path(__file__).resolve().parent / "tts-say"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return str(local_bin)
+    return shutil.which("tts-say")
+
+
+def launch_detached(tts_bin: str, text: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix="agy-tts-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        return
+
+    subprocess.Popen(
+        [
+            "sh",
+            "-c",
+            'trap \'rm -f "$1"\' EXIT; "$2" --source agy - < "$1"',
+            "agy-stop-say-bg",
+            tmp_name,
+            tts_bin,
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+
+def main() -> int:
+    if os.environ.get("AGY_SAY_ENABLED") != "true":
+        return finish_stop()
+    if os.environ.get("TTS_WRAP_ACTIVE") == "1":
+        return finish_stop()
+
+    raw_stdin = sys.stdin.read()
+    if not raw_stdin.strip():
+        return finish_stop()
+
+    try:
+        payload = json.loads(raw_stdin)
+    except json.JSONDecodeError:
+        return finish_stop()
+
+    reason = str(payload.get("terminationReason") or "")
+    if reason == "USER_CANCELED":
+        return finish_stop()
+
+    text = ""
+    transcript_raw = payload.get("transcriptPath")
+    if isinstance(transcript_raw, str) and transcript_raw.strip():
+        transcript_path = Path(os.path.expanduser(transcript_raw.strip()))
+        text = extract_last_model_response(transcript_path)
+
+    if not text and reason == "ERROR":
+        err = str(payload.get("error") or "").strip()
+        text = f"エラーで停止しました: {err}" if err else "エラーで停止しました。"
+
+    if not text:
+        return finish_stop()
+
+    tts_bin = resolve_tts_say()
+    if tts_bin:
+        try:
+            launch_detached(tts_bin, text)
+        except Exception:
+            pass
+
+    return finish_stop()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

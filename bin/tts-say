@@ -422,6 +422,7 @@ def run_wrap_llm(backend: str, model: str, prompt: str, labels: list[str]) -> tu
     child_env["TTS_WRAP_ACTIVE"] = "1"
     child_env["CODEX_SAY_ENABLED"] = "false"
     child_env["CLAUDE_SAY_ENABLED"] = "false"
+    child_env["AGY_SAY_ENABLED"] = "false"
 
     with TemporaryDirectory(prefix="tts-wrap-") as tmpdir:
         tmp_path = Path(tmpdir)

@@ -1,0 +1,11 @@
+{
+  "tts-stop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "bash -c '[ -f \"$HOME/.bash_profile\" ] && . \"$HOME/.bash_profile\" >/dev/null 2>&1; exec \"$HOME/dotfiles/bin/agy-stop-say\"'",
+        "timeout": 10
+      }
+    ]
+  }
+}

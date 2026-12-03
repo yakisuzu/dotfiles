@@ -157,9 +157,10 @@ esac
 
 [ -e ~/.bashrc_local ] && . ~/.bashrc_local
 
-# TTS (Claude Code / Codex 音声報告: ~/.bashrc_local や実行時環境変数で未設定のもののみ既定値を補完)
+# TTS (Claude Code / Codex / AGY 音声報告: ~/.bashrc_local や実行時環境変数で未設定のもののみ既定値を補完)
 export CLAUDE_SAY_ENABLED="${CLAUDE_SAY_ENABLED:-false}"
 export CODEX_SAY_ENABLED="${CODEX_SAY_ENABLED:-false}"
+export AGY_SAY_ENABLED="${AGY_SAY_ENABLED:-false}"
 export TTS_ENGINE="${TTS_ENGINE:-}"
 export TTS_MODEL="${TTS_MODEL:-codex:gpt-6-luna}"
 export TTS_CHARACTER_SHEET="${TTS_CHARACTER_SHEET:-}"
