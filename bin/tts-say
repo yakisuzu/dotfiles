@@ -155,9 +155,22 @@ def get_available_labels(style_map: dict[str, list[str]]) -> list[str]:
     return labels if labels else list(DEFAULT_LABELS)
 
 
-def choose_aivis_style(label: str, style_map: dict[str, list[str]]) -> str | None:
+def get_label_styles(label: str, style_map: dict[str, list[str]]) -> list[str]:
     key = label.strip().lower()
-    candidates = style_map.get(key) or style_map.get("default")
+    return style_map.get(key) or style_map.get("default") or []
+
+
+def get_all_styles(style_map: dict[str, list[str]], labels: list[str]) -> list[str]:
+    seen: list[str] = []
+    for label in labels:
+        for style in get_label_styles(label, style_map):
+            if style not in seen:
+                seen.append(style)
+    return seen
+
+
+def choose_aivis_style(label: str, style_map: dict[str, list[str]]) -> str | None:
+    candidates = get_label_styles(label, style_map)
     if candidates:
         return random.choice(candidates)
     return None
@@ -194,9 +207,32 @@ def build_wrap_prompt(
     response_text: str,
     source: str | None,
     labels: list[str],
+    style_map: dict[str, list[str]],
 ) -> str:
     source_line = f"元の応答元ツール: {source}\n" if source else ""
     labels_str = ", ".join(labels)
+    all_styles = get_all_styles(style_map, labels)
+    if all_styles:
+        style_lines = "\n".join(
+            f"    - {lbl}: {', '.join(get_label_styles(lbl, style_map))}"
+            for lbl in labels
+            if get_label_styles(lbl, style_map)
+        )
+        style_rule = (
+            "- style: 選んだ label に対応する候補スタイルの中から、応答の文脈や雰囲気に合うものを1つ選ぶ。\n"
+            f"  各ラベルの候補スタイル:\n{style_lines}\n"
+        )
+        text_rule = (
+            "- text: 以下のキャラクターシートに厳密に従い、選んだ style が示す感情・ニュアンスに則った口調で、"
+            "元の応答の要点を1〜3文（おおむね40〜120文字）の自然な日本語で報告する。\n"
+        )
+    else:
+        style_rule = ""
+        text_rule = (
+            "- text: 以下のキャラクターシートに厳密に従い、選んだ label の状況に合う口調で、"
+            "元の応答の要点を1〜3文（おおむね40〜120文字）の自然な日本語で報告する。\n"
+        )
+
     return (
         "あなたはAIアシスタントの応答結果を、音声読み上げ用の短い口頭報告と種別ラベルに変換する専用ライターです。\n"
         "コマンド実行やファイル読み書きなどのツールは一切使わず、指定されたJSONスキーマに従ってJSONのみを出力してください。\n"
@@ -207,7 +243,8 @@ def build_wrap_prompt(
         "confirm=質問・選択肢の提示・方針確認・承認待ちなどユーザーの返答が必要 / "
         "important=見落としてはいけない重要な補足・注意点・手動対応の案内・副作用や制約あり / "
         "error=失敗・エラー・ブロックで作業が止まった状態)\n"
-        "- text: 以下のキャラクターシートに厳密に従い、元の応答の要点を1〜3文（おおむね40〜120文字）の自然な日本語で報告する。\n"
+        f"{style_rule}"
+        f"{text_rule}"
         "  Markdown記法・コードブロック・箇条書き記号・URL・前置き・引用符は含めない。\n"
         f"{source_line}\n"
         "<character_sheet>\n"
@@ -219,25 +256,37 @@ def build_wrap_prompt(
     )
 
 
-def build_output_schema(labels: list[str]) -> dict:
+def build_output_schema(labels: list[str], all_styles: list[str]) -> dict:
+    properties: dict[str, dict] = {
+        "label": {
+            "type": "string",
+            "enum": labels,
+        },
+        "text": {
+            "type": "string",
+            "minLength": 1,
+        },
+    }
+    required = ["label", "text"]
+    if all_styles:
+        properties["style"] = {
+            "type": "string",
+            "enum": all_styles,
+        }
+        required = ["label", "style", "text"]
     return {
         "type": "object",
-        "properties": {
-            "label": {
-                "type": "string",
-                "enum": labels,
-            },
-            "text": {
-                "type": "string",
-                "minLength": 1,
-            },
-        },
-        "required": ["label", "text"],
+        "properties": properties,
+        "required": required,
         "additionalProperties": False,
     }
 
 
-def extract_label_and_text(raw_output: str, labels: list[str]) -> tuple[str, str]:
+def extract_report(
+    raw_output: str,
+    labels: list[str],
+    style_map: dict[str, list[str]],
+) -> tuple[str, str | None, str]:
     raw_output = raw_output.strip()
     if not raw_output:
         raise RuntimeError("wrap LLM returned empty output")
@@ -266,18 +315,25 @@ def extract_label_and_text(raw_output: str, labels: list[str]) -> tuple[str, str
         raise RuntimeError("wrap LLM returned empty text field")
     if label not in labels:
         label = labels[0]
-    return label, text
+
+    candidates = get_label_styles(label, style_map)
+    raw_style = str(payload.get("style", "")).strip()
+    if candidates:
+        style: str | None = raw_style if raw_style in candidates else random.choice(candidates)
+    else:
+        style = None
+
+    return label, style, text
 
 
 def run_wrap_codex(
     bin_path: str,
     model: str,
     prompt: str,
-    labels: list[str],
     schema_path: Path,
     child_env: dict[str, str],
     tmp_path: Path,
-) -> tuple[str, str]:
+) -> str:
     out_path = tmp_path / "report.json"
     cmd = [
         bin_path,
@@ -316,18 +372,17 @@ def run_wrap_codex(
         raise RuntimeError(f"codex exec failed (code={result.returncode}): {err_tail}")
     if not out_path.exists():
         raise RuntimeError("codex exec did not write output file")
-    return extract_label_and_text(out_path.read_text(encoding="utf-8"), labels)
+    return out_path.read_text(encoding="utf-8")
 
 
 def run_wrap_claude(
     bin_path: str,
     model: str,
     prompt: str,
-    labels: list[str],
     schema_path: Path,
     child_env: dict[str, str],
     tmp_path: Path,
-) -> tuple[str, str]:
+) -> str:
     schema_json = schema_path.read_text(encoding="utf-8")
     cmd = [
         bin_path,
@@ -355,18 +410,17 @@ def run_wrap_claude(
     if result.returncode != 0:
         err_tail = (result.stderr or result.stdout or "").strip()[-500:]
         raise RuntimeError(f"claude -p failed (code={result.returncode}): {err_tail}")
-    return extract_label_and_text(result.stdout, labels)
+    return result.stdout
 
 
 def run_wrap_agy(
     bin_path: str,
     model: str,
     prompt: str,
-    labels: list[str],
     schema_path: Path,
     child_env: dict[str, str],
     tmp_path: Path,
-) -> tuple[str, str]:
+) -> str:
     cmd = [
         bin_path,
         "-p",
@@ -395,7 +449,7 @@ def run_wrap_agy(
     if result.returncode != 0:
         err_tail = (result.stderr or result.stdout or "").strip()[-500:]
         raise RuntimeError(f"agy -p failed (code={result.returncode}): {err_tail}")
-    return extract_label_and_text(result.stdout, labels)
+    return result.stdout
 
 
 WRAP_BACKENDS = {
@@ -405,7 +459,13 @@ WRAP_BACKENDS = {
 }
 
 
-def run_wrap_llm(backend: str, model: str, prompt: str, labels: list[str]) -> tuple[str, str]:
+def run_wrap_llm(
+    backend: str,
+    model: str,
+    prompt: str,
+    labels: list[str],
+    style_map: dict[str, list[str]],
+) -> tuple[str, str | None, str]:
     if backend == "none":
         raise WrapBackendUnavailable("TTS_MODEL=none")
 
@@ -424,14 +484,16 @@ def run_wrap_llm(backend: str, model: str, prompt: str, labels: list[str]) -> tu
     child_env["CLAUDE_SAY_ENABLED"] = "false"
     child_env["AGY_SAY_ENABLED"] = "false"
 
+    all_styles = get_all_styles(style_map, labels)
     with TemporaryDirectory(prefix="tts-wrap-") as tmpdir:
         tmp_path = Path(tmpdir)
         schema_path = tmp_path / "schema.json"
         schema_path.write_text(
-            json.dumps(build_output_schema(labels), ensure_ascii=False),
+            json.dumps(build_output_schema(labels, all_styles), ensure_ascii=False),
             encoding="utf-8",
         )
-        return runner(bin_path, model, prompt, labels, schema_path, child_env, tmp_path)
+        raw_output = runner(bin_path, model, prompt, schema_path, child_env, tmp_path)
+        return extract_report(raw_output, labels, style_map)
 
 
 def resolve_local_bin(name: str) -> str:
@@ -497,6 +559,7 @@ def main() -> int:
     backend, model = parse_tts_model(args.model)
 
     wrap_failed = False
+    chosen_style: str | None = None
     mode = f"{backend}:{model}" if model else backend
     try:
         sheet_path = resolve_character_sheet(args.character)
@@ -504,12 +567,13 @@ def main() -> int:
             raise RuntimeError(f"キャラシートが見つかりません: {sheet_path}")
         character_sheet = sheet_path.read_text(encoding="utf-8")
         trimmed_text = truncate_input(raw_text, WRAP_MAX_INPUT)
-        prompt = build_wrap_prompt(character_sheet, trimmed_text, args.source, labels)
-        label, report = run_wrap_llm(backend, model, prompt, labels)
+        prompt = build_wrap_prompt(character_sheet, trimmed_text, args.source, labels, style_map)
+        label, chosen_style, report = run_wrap_llm(backend, model, prompt, labels, style_map)
     except WrapBackendUnavailable as exc:
         mode = "static"
         log(f"Wrap backend unavailable ({exc}); using static label fallback")
         label, report = get_static_fallback_report(raw_text, labels)
+        chosen_style = choose_aivis_style(label, style_map)
     except Exception as exc:
         wrap_failed = True
         mode = "error-fallback"
@@ -517,8 +581,8 @@ def main() -> int:
         log(f"ERROR in wrap LLM ({backend}): {exc}")
         print(f"tts-say wrap LLM error ({backend}): {exc}", file=sys.stderr)
         report = FALLBACK_MESSAGE
+        chosen_style = choose_aivis_style(label, style_map)
 
-    chosen_style = choose_aivis_style(label, style_map)
     log(f"Wrapped report (mode={mode}, label={label}, style={chosen_style}): {report}")
     if args.dry_run:
         print(f"[mode={mode} label={label} style={chosen_style or 'default'}]", file=sys.stderr)

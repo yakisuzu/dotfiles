@@ -55,4 +55,5 @@ fi
 # export TTS_LOG_FILE=         # ログ出力先 (未指定時は出力なし)
 # export AIVIS_SPEAKER=        # 話者名 (aivis --list で確認)
 # export AIVIS_STYLE_MAP=      # label別スタイル候補 (例: "info=A,B;confirm=A,C;important=D;error=E")
+# export AIVIS_INTONATION_MAP= # スタイル別 intonationScale (例: "A=1.4;B=1.0")
 # export VOICEVOX_SPEAKER=     # voicevox 話者ID (空なら 1)
