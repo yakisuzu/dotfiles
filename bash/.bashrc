@@ -156,6 +156,17 @@ esac
 
 
 [ -e ~/.bashrc_local ] && . ~/.bashrc_local
+
+# TTS (Claude Code / Codex 音声報告: ~/.bashrc_local や実行時環境変数で未設定のもののみ既定値を補完)
+export CLAUDE_SAY_ENABLED="${CLAUDE_SAY_ENABLED:-false}"
+export CODEX_SAY_ENABLED="${CODEX_SAY_ENABLED:-false}"
+export TTS_ENGINE="${TTS_ENGINE:-}"
+export TTS_MODEL="${TTS_MODEL:-codex:gpt-6-luna}"
+export TTS_CHARACTER_SHEET="${TTS_CHARACTER_SHEET:-}"
+export TTS_LOG_FILE="${TTS_LOG_FILE:-}"
+export AIVIS_SPEAKER="${AIVIS_SPEAKER:-}"
+export AIVIS_STYLE_MAP="${AIVIS_STYLE_MAP:-}"
+export VOICEVOX_SPEAKER="${VOICEVOX_SPEAKER:-}"
 # sample
 # export PATH=$PATH:$SYSTEMDRIVE/opscode/chefdk/embedded/bin
 

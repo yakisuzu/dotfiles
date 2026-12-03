@@ -34,6 +34,10 @@ process.stdin.on('end', () => {
     log('Speech disabled by CLAUDE_SAY_ENABLED');
     return;
   }
+  if (process.env.TTS_WRAP_ACTIVE === '1') {
+    log('Skipping because TTS_WRAP_ACTIVE=1');
+    return;
+  }
 
   try {
     log(`Total input data: ${inputData.length} bytes`);
@@ -105,42 +109,24 @@ process.stdin.on('end', () => {
 
     log(`Last assistant text found: ${lastAssistantText ? 'YES' : 'NO'} (length: ${lastAssistantText.length})`);
 
-    // テキストが見つかった場合はsayで読み上げ
-    if (lastAssistantText) {
-      log('Processing text for speech...');
-      // マークダウン記法やコードブロックを簡易的に除去
-      let cleanText = lastAssistantText
-        .replace(/```[\s\S]*?```/g, 'コードブロック省略')
-        .replace(/`[^`]+`/g, '')
-        .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1')
-        .replace(/[#*_~]/g, '')
-        .trim();
+    // テキストが見つかった場合は wrap層LLM 経由の tts-say で読み上げ
+    if (lastAssistantText && lastAssistantText.trim().length > 0) {
+      const realScriptDir = path.dirname(fs.realpathSync(__filename));
+      const localTtsSay = path.resolve(realScriptDir, '../../bin/tts-say');
+      const command = fs.existsSync(localTtsSay) ? localTtsSay : 'tts-say';
 
-      log(`Cleaned text length: ${cleanText.length}`);
-
-      // 長すぎる場合は最初の部分だけ
-      const maxLength = 500;
-      if (cleanText.length > maxLength) {
-        cleanText = cleanText.substring(0, maxLength) + '...以下省略';
-        log('Text truncated to 500 characters');
-      }
-
-      if (cleanText.length > 0) {
-        // 環境変数でvoicevoxを使うか判定
-        const useVoicevox = process.env.CLAUDE_USE_VOICEVOX === 'true';
-        const command = useVoicevox ? 'voicevox' : 'say';
-
-        log(`Executing ${command} command with text: ${cleanText.substring(0, 50)}...`);
-        const result = spawnSync(command, [cleanText], { stdio: 'inherit' });
-        log(`${command} command exit code: ${result.status}`);
-        if (result.error) {
-          log(`${command} command error: ${result.error.message}`);
-        }
-      } else {
-        log('Clean text is empty, skipping speech command');
+      log(`Executing ${command} --source claude - (raw length: ${lastAssistantText.length})`);
+      const result = spawnSync(command, ['--source', 'claude', '-'], {
+        input: lastAssistantText,
+        encoding: 'utf-8',
+        stdio: ['pipe', 'inherit', 'inherit'],
+      });
+      log(`${command} command exit code: ${result.status}`);
+      if (result.error) {
+        log(`${command} command error: ${result.error.message}`);
       }
     } else {
-      log('No assistant text found, skipping say command');
+      log('No assistant text found, skipping tts-say command');
     }
 
     log('=== Hook script completed successfully ===');

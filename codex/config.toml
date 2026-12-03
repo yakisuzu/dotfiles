@@ -2,7 +2,7 @@
 
 personality = "pragmatic"
 
-notify = ["bash", "-lc", "[ \\\"${CODEX_SAY_ENABLED:-}\\\" = true ] || exit 0; msg=$(jq -r '.\\\"last-assistant-message\\\" \\/\\/ empty' <<< \\\"$1\\\"); [ -n \\\"$msg\\\" ] && say \\\"$msg\\\"", "codex-notify"]
+notify = ["bash", "-lc", "\"${HOME}/dotfiles/bin/codex-notify\" \"$1\"", "codex-notify"]
 model_reasoning_effort = "medium"
 
 [tui]

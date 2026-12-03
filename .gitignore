@@ -1,4 +1,6 @@
 .DS_Store
+__pycache__/
+*.py[cod]
 log/*
 .claude/settings.local.json
 claude/skills/synced/

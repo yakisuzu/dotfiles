@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""AivisSpeech Engine CLI wrapper (macOS afplay playback).
+
+Usage:
+  aivis "テキスト"
+  printf '%s\n' "テキスト" | aivis -
+  aivis --speaker まお --style あまあま "テキスト"
+  aivis --list
+  aivis --start
+  aivis --stop
+
+Environment variables:
+  AIVIS_SPEAKER  話者名 (未指定時は利用可能な先頭話者)
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+
+AIVIS_HOST = "127.0.0.1"
+AIVIS_PORT = 10101
+AIVIS_CONTAINER = "aivis-engine"
+AIVIS_IMAGE = "ghcr.io/aivis-project/aivisspeech-engine:1.3.0-dev"
+DEFAULT_DATA_DIR = Path.home() / ".local" / "share" / "aivis-engine"
+DEFAULT_STYLE = "ノーマル"
+
+
+def request(base: str, endpoint: str, *, query: dict | None = None, body: bytes | None = None) -> bytes:
+    url = f"{base}/{endpoint}"
+    if query is not None:
+        url += "?" + urlencode(query)
+    post = query is not None or body is not None
+    req = Request(url, data=body, method="POST" if post else "GET")
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    with urlopen(req, timeout=180) as response:
+        return response.read()
+
+
+def handle_start(data_dir: Path) -> int:
+    inspect = subprocess.run(
+        ["docker", "container", "inspect", AIVIS_CONTAINER],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if inspect.returncode == 0:
+        print(f"Starting AivisSpeech Docker container ({AIVIS_CONTAINER})...", file=sys.stderr)
+        result = subprocess.run(["docker", "start", AIVIS_CONTAINER])
+        if result.returncode == 0:
+            print(f"AivisSpeech engine started on http://{AIVIS_HOST}:{AIVIS_PORT}", file=sys.stderr)
+        return result.returncode
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Creating and starting AivisSpeech Docker container ({AIVIS_CONTAINER})...", file=sys.stderr)
+    result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--restart",
+            "unless-stopped",
+            "--name",
+            AIVIS_CONTAINER,
+            "-p",
+            f"{AIVIS_HOST}:{AIVIS_PORT}:{AIVIS_PORT}",
+            "-v",
+            f"{data_dir}:/home/user/.local/share/AivisSpeech-Engine-Dev",
+            AIVIS_IMAGE,
+        ]
+    )
+    if result.returncode == 0:
+        print(f"AivisSpeech engine started on http://{AIVIS_HOST}:{AIVIS_PORT}", file=sys.stderr)
+    return result.returncode
+
+
+def handle_stop() -> int:
+    print(f"Stopping AivisSpeech Docker container ({AIVIS_CONTAINER})...", file=sys.stderr)
+    result = subprocess.run(["docker", "stop", AIVIS_CONTAINER])
+    return result.returncode
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="AivisSpeech Engine で文言を合成し、Mac のスピーカーで再生します。"
+    )
+    parser.add_argument(
+        "text",
+        nargs="?",
+        help="読み上げる文言。- を指定すると標準入力から読み込みます",
+    )
+    parser.add_argument(
+        "--speaker",
+        default=os.environ.get("AIVIS_SPEAKER") or "",
+        help="話者名",
+    )
+    parser.add_argument("--style", default=DEFAULT_STYLE, help="スタイル名")
+    parser.add_argument("--list", action="store_true", help="利用できる話者名・スタイル名・IDを表示")
+    parser.add_argument("--start", action="store_true", help="AivisSpeech Docker コンテナを起動（未作成なら作成）")
+    parser.add_argument(
+        "--data-dir",
+        default=str(DEFAULT_DATA_DIR),
+        help=f"--start 時のモデル保存ディレクトリ (default: {DEFAULT_DATA_DIR})",
+    )
+    parser.add_argument("--stop", action="store_true", help="AivisSpeech Docker コンテナを停止")
+    args = parser.parse_args()
+
+    if args.start:
+        return handle_start(Path(os.path.expanduser(args.data_dir)))
+    if args.stop:
+        return handle_stop()
+
+    message = None
+    if not args.list:
+        if args.text == "-" or (args.text is None and not sys.stdin.isatty()):
+            message = sys.stdin.read()
+        else:
+            message = args.text
+        if message is None or not message.strip():
+            parser.error("読み上げる文言を指定してください。")
+
+    base = f"http://{AIVIS_HOST}:{AIVIS_PORT}"
+    try:
+        speakers = json.loads(request(base, "speakers"))
+        styles = [
+            (speaker["name"], style["name"], style["id"])
+            for speaker in speakers
+            for style in speaker["styles"]
+        ]
+        if args.list:
+            for speaker, style, style_id in styles:
+                print(f"{speaker}\t{style}\t{style_id}")
+            return 0
+
+        speaker_name = args.speaker.strip()
+        if not speaker_name:
+            if not styles:
+                sys.exit("利用できる話者が見つかりません。AivisSpeech Engine のモデルを確認してください。")
+            speaker_name = styles[0][0]
+
+        matches = [
+            style_id
+            for speaker, style, style_id in styles
+            if (speaker, style) == (speaker_name, args.style)
+        ]
+        if len(matches) != 1:
+            sys.exit(
+                f"話者「{speaker_name}」の「{args.style}」を特定できません。--list で確認してください。"
+            )
+
+        params = {"speaker": matches[0]}
+        query = request(base, "audio_query", query={**params, "text": message.strip()})
+        audio = request(base, "synthesis", query=params, body=query)
+        with TemporaryDirectory(prefix="aivis-") as directory:
+            wav = Path(directory) / "notification.wav"
+            wav.write_bytes(audio)
+            subprocess.run(["afplay", str(wav)], check=True)
+    except HTTPError as error:
+        sys.exit(f"AivisSpeech Engine の API エラー (HTTP {error.code})。")
+    except (URLError, TimeoutError) as error:
+        if isinstance(getattr(error, "reason", None), PermissionError):
+            sys.exit(f"この実行環境では {base} への接続が許可されていません ({error.reason})。")
+        sys.exit(f"{base} への通信に失敗しました。AivisSpeech の起動を確認してください ({error})。")
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"音声を再生できませんでした ({error})。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

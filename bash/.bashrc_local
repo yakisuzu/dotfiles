@@ -44,3 +44,14 @@ if [[ "$IS_INTERACTIVE" == "true" ]]; then
 fi
 #kubectl config use-context docker-desktop
 #kubectl config get-contexts
+
+# TTS (Claude Code / Codex 音声報告)
+# export CLAUDE_SAY_ENABLED=false
+# export CODEX_SAY_ENABLED=false
+# export TTS_ENGINE=           # aivis | voicevox | say (空なら say)
+# export TTS_MODEL=            # wrap層LLM: backend[:model] (例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / none)
+# export TTS_CHARACTER_SHEET=  # キャラシートのパス (空なら ~/dotfiles/tts/character.md)
+# export TTS_LOG_FILE=         # ログ出力先 (未指定時は出力なし)
+# export AIVIS_SPEAKER=        # 話者名 (aivis --list で確認)
+# export AIVIS_STYLE_MAP=      # label別スタイル候補 (例: "info=A,B;confirm=A,C;important=D;error=E")
+# export VOICEVOX_SPEAKER=     # voicevox 話者ID (空なら 1)

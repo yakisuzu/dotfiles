@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Codex notify dispatcher
+# 1. Codex App (computer-use) の通知クライアントがあれば転送
+# 2. CODEX_SAY_ENABLED=true のとき wrap層LLM (tts-say) 経由で音声報告
+
+set -uo pipefail
+
+PAYLOAD="${1:-}"
+
+SKY_CLIENT="$HOME/.codex/computer-use/Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient"
+if [ -x "$SKY_CLIENT" ]; then
+  "$SKY_CLIENT" "turn-ended" "$PAYLOAD" || true
+fi
+
+if [ "${CODEX_SAY_ENABLED:-}" != "true" ]; then
+  exit 0
+fi
+
+if [ -z "$PAYLOAD" ]; then
+  exit 0
+fi
+
+msg=$(jq -r '."last-assistant-message" // empty' <<< "$PAYLOAD" 2>/dev/null || true)
+if [ -z "$msg" ]; then
+  exit 0
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TTS_BIN="$SCRIPT_DIR/tts-say"
+if [ ! -x "$TTS_BIN" ]; then
+  TTS_BIN="$(command -v tts-say || true)"
+fi
+[ -n "$TTS_BIN" ] || exit 0
+
+printf '%s' "$msg" | "$TTS_BIN" --source codex -

@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+"""Wrap-layer LLM (codex / claude / agy) + TTS dispatcher.
+
+全てのLLM応答を直接TTSに渡さず、キャラシートに従って短く要約・口調変換しつつ
+応答の注意・アクションレベル (info / confirm / important / error 等) を判定し、
+ラベルに応じたスタイルで aivis / voicevox / say により読み上げる共通パイプライン。
+
+wrap層LLMが未インストール（または TTS_MODEL=none）の場合は、
+生テキストを流さずラベル別の固定文言を読み上げます。
+
+Usage:
+  tts-say "LLMの応答テキスト"
+  printf '%s' "$msg" | tts-say -
+  printf '%s' "$msg" | tts-say --source claude --dry-run -
+
+Environment variables:
+  TTS_ENGINE           aivis | voicevox | say (default: say)
+  TTS_MODEL            wrap層LLM指定: backend[:model] 形式
+                       例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / none
+                       (空なら codex、backend省略時は codex:<値> 扱い)
+  TTS_CHARACTER_SHEET  キャラシートのパス (default: <dotfiles>/tts/character.md)
+  TTS_LOG_FILE         デバッグログの出力先 (未指定時は出力なし)
+  AIVIS_STYLE_MAP      label別スタイル候補 (例: "info=A,B;confirm=A,C;important=D;error=E")
+"""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+MAX_LOG_SIZE = 1024 * 1024
+WRAP_REASONING_EFFORT = "low"
+WRAP_TIMEOUT = 60
+WRAP_MAX_INPUT = 8000
+
+DEFAULT_LABELS = ["info", "confirm", "important", "error"]
+FALLBACK_MESSAGE = "応答がありましたが、報告の変換に失敗しました。画面を確認してください。"
+STATIC_MESSAGES = {
+    "info": "処理が完了しました。画面を確認してください。",
+    "confirm": "確認したいことがあります。画面を確認してください。",
+    "important": "重要な案内や注意点があります。画面を確認してください。",
+    "error": "エラーが発生しました。画面を確認してください。",
+}
+
+ERROR_PATTERN = re.compile(
+    r"(?:error|exception|traceback|fatal|failed|失敗|エラー|異常終了)",
+    re.IGNORECASE,
+)
+IMPORTANT_PATTERN = re.compile(
+    r"(?:\[!(?:IMPORTANT|WARNING|CAUTION)\]|important|warn(?:ing)?|caution|deprecated|重要|注意|警告|手動|見落とし)",
+    re.IGNORECASE,
+)
+CONFIRM_PATTERN = re.compile(
+    r"(?:？|\?$|確認|どちら|選び|よろしい|でしょうか|しますか|進めてよい|承認)",
+    re.MULTILINE,
+)
+
+
+class WrapBackendUnavailable(Exception):
+    """Raised when the configured wrap LLM CLI is not installed or disabled."""
+
+
+def get_env_str(name: str, default: str = "") -> str:
+    val = os.environ.get(name)
+    if val is None:
+        return default
+    stripped = val.strip()
+    return stripped if stripped else default
+
+
+def log(msg: str) -> None:
+    custom = get_env_str("TTS_LOG_FILE", "")
+    if not custom:
+        return
+    log_path = Path(os.path.expanduser(custom))
+    try:
+        if log_path.exists() and log_path.stat().st_size > MAX_LOG_SIZE:
+            log_path.rename(f"{log_path}.old")
+        timestamp = datetime.now(timezone.utc).isoformat()
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"[{timestamp}] {msg}\n")
+    except OSError:
+        pass
+
+
+def resolve_engine(cli_engine: str | None) -> str:
+    if cli_engine:
+        return cli_engine.strip().lower()
+    return get_env_str("TTS_ENGINE", "say").lower()
+
+
+def parse_tts_model(spec: str | None) -> tuple[str, str]:
+    """Parse TTS_MODEL into (backend, model).
+
+    Examples:
+      '' / None            -> ('codex', '')
+      'none'               -> ('none', '')
+      'codex'              -> ('codex', '')
+      'codex:luna'         -> ('codex', 'luna')
+      'claude/haiku'       -> ('claude', 'haiku')
+      'luna'               -> ('codex', 'luna')
+    """
+    raw = (spec if spec is not None else get_env_str("TTS_MODEL", "")).strip()
+    if not raw:
+        return "codex", ""
+    known = set(WRAP_BACKENDS.keys()) | {"none"}
+    lowered = raw.lower()
+    if lowered in known:
+        return lowered, ""
+    for sep in (":", "/"):
+        if sep in raw:
+            head, tail = raw.split(sep, 1)
+            head_l = head.strip().lower()
+            if head_l in known:
+                return head_l, tail.strip()
+    return "codex", raw
+
+
+def resolve_character_sheet(cli_path: str | None) -> Path:
+    if cli_path:
+        return Path(os.path.expanduser(cli_path))
+    env_path = get_env_str("TTS_CHARACTER_SHEET", "")
+    if env_path:
+        return Path(os.path.expanduser(env_path))
+    return Path(__file__).resolve().parent.parent / "tts" / "character.md"
+
+
+def parse_style_map(raw: str) -> dict[str, list[str]]:
+    """Parse 'info=A,B;confirm=A,C;important=D;error=E' into {'info': ['A', 'B'], ...}."""
+    mapping: dict[str, list[str]] = {}
+    if not raw.strip():
+        return mapping
+    for entry in raw.split(";"):
+        entry = entry.strip()
+        if not entry or "=" not in entry:
+            continue
+        label, styles_raw = entry.split("=", 1)
+        label = label.strip().lower()
+        styles = [s.strip() for s in styles_raw.split(",") if s.strip()]
+        if label and styles:
+            mapping[label] = styles
+    return mapping
+
+
+def get_available_labels(style_map: dict[str, list[str]]) -> list[str]:
+    labels = [k for k in style_map.keys() if k != "default"]
+    return labels if labels else list(DEFAULT_LABELS)
+
+
+def choose_aivis_style(label: str, style_map: dict[str, list[str]]) -> str | None:
+    key = label.strip().lower()
+    candidates = style_map.get(key) or style_map.get("default")
+    if candidates:
+        return random.choice(candidates)
+    return None
+
+
+def classify_label_heuristic(text: str, labels: list[str]) -> str:
+    if "error" in labels and ERROR_PATTERN.search(text):
+        return "error"
+    if "important" in labels and IMPORTANT_PATTERN.search(text):
+        return "important"
+    if "confirm" in labels and CONFIRM_PATTERN.search(text):
+        return "confirm"
+    if "info" in labels:
+        return "info"
+    return labels[0]
+
+
+def get_static_fallback_report(raw_text: str, labels: list[str]) -> tuple[str, str]:
+    label = classify_label_heuristic(raw_text, labels)
+    text = STATIC_MESSAGES.get(label) or STATIC_MESSAGES["info"]
+    return label, text
+
+
+def truncate_input(text: str, max_chars: int) -> str:
+    if len(text) <= max_chars:
+        return text
+    head = int(max_chars * 0.6)
+    tail = max_chars - head
+    return f"{text[:head]}\n\n...(中略)...\n\n{text[-tail:]}"
+
+
+def build_wrap_prompt(
+    character_sheet: str,
+    response_text: str,
+    source: str | None,
+    labels: list[str],
+) -> str:
+    source_line = f"元の応答元ツール: {source}\n" if source else ""
+    labels_str = ", ".join(labels)
+    return (
+        "あなたはAIアシスタントの応答結果を、音声読み上げ用の短い口頭報告と種別ラベルに変換する専用ライターです。\n"
+        "コマンド実行やファイル読み書きなどのツールは一切使わず、指定されたJSONスキーマに従ってJSONのみを出力してください。\n"
+        "以下のルールを厳守してください:\n"
+        f"- label: 応答内容の注意・アクションレベルに最も合うラベルを [{labels_str}] から1つ選ぶ。\n"
+        "  (基準: "
+        "info=通常の完了報告・調査結果・説明で緊急対応や判断が不要 / "
+        "confirm=質問・選択肢の提示・方針確認・承認待ちなどユーザーの返答が必要 / "
+        "important=見落としてはいけない重要な補足・注意点・手動対応の案内・副作用や制約あり / "
+        "error=失敗・エラー・ブロックで作業が止まった状態)\n"
+        "- text: 以下のキャラクターシートに厳密に従い、元の応答の要点を1〜3文（おおむね40〜120文字）の自然な日本語で報告する。\n"
+        "  Markdown記法・コードブロック・箇条書き記号・URL・前置き・引用符は含めない。\n"
+        f"{source_line}\n"
+        "<character_sheet>\n"
+        f"{character_sheet.strip()}\n"
+        "</character_sheet>\n\n"
+        "<assistant_response>\n"
+        f"{response_text.strip()}\n"
+        "</assistant_response>\n"
+    )
+
+
+def build_output_schema(labels: list[str]) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "label": {
+                "type": "string",
+                "enum": labels,
+            },
+            "text": {
+                "type": "string",
+                "minLength": 1,
+            },
+        },
+        "required": ["label", "text"],
+        "additionalProperties": False,
+    }
+
+
+def extract_label_and_text(raw_output: str, labels: list[str]) -> tuple[str, str]:
+    raw_output = raw_output.strip()
+    if not raw_output:
+        raise RuntimeError("wrap LLM returned empty output")
+    try:
+        payload = json.loads(raw_output)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"wrap LLM returned invalid JSON: {exc}") from exc
+
+    if isinstance(payload, dict):
+        if isinstance(payload.get("structured_output"), dict):
+            payload = payload["structured_output"]
+        elif "text" not in payload and isinstance(payload.get("result"), str):
+            try:
+                inner = json.loads(payload["result"])
+                if isinstance(inner, dict):
+                    payload = inner
+            except json.JSONDecodeError:
+                pass
+
+    if not isinstance(payload, dict):
+        raise RuntimeError("wrap LLM JSON payload is not an object")
+
+    label = str(payload.get("label", "")).strip().lower()
+    text = str(payload.get("text", "")).strip()
+    if not text:
+        raise RuntimeError("wrap LLM returned empty text field")
+    if label not in labels:
+        label = labels[0]
+    return label, text
+
+
+def run_wrap_codex(
+    bin_path: str,
+    model: str,
+    prompt: str,
+    labels: list[str],
+    schema_path: Path,
+    child_env: dict[str, str],
+    tmp_path: Path,
+) -> tuple[str, str]:
+    out_path = tmp_path / "report.json"
+    cmd = [
+        bin_path,
+        "exec",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--ignore-user-config",
+        "--sandbox",
+        "read-only",
+        "--color",
+        "never",
+        "--output-schema",
+        str(schema_path),
+        "-c",
+        f'model_reasoning_effort="{WRAP_REASONING_EFFORT}"',
+        "-o",
+        str(out_path),
+    ]
+    if model:
+        cmd.extend(["-m", model])
+    cmd.append("-")
+
+    log(f"Running wrap LLM (codex): {' '.join(cmd)}")
+    result = subprocess.run(
+        cmd,
+        input=prompt,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=child_env,
+        timeout=WRAP_TIMEOUT,
+        cwd=tmp_path,
+    )
+    if result.returncode != 0:
+        err_tail = (result.stderr or result.stdout or "").strip()[-500:]
+        raise RuntimeError(f"codex exec failed (code={result.returncode}): {err_tail}")
+    if not out_path.exists():
+        raise RuntimeError("codex exec did not write output file")
+    return extract_label_and_text(out_path.read_text(encoding="utf-8"), labels)
+
+
+def run_wrap_claude(
+    bin_path: str,
+    model: str,
+    prompt: str,
+    labels: list[str],
+    schema_path: Path,
+    child_env: dict[str, str],
+    tmp_path: Path,
+) -> tuple[str, str]:
+    schema_json = schema_path.read_text(encoding="utf-8")
+    cmd = [
+        bin_path,
+        "-p",
+        "--no-session-persistence",
+        "--output-format",
+        "json",
+        "--json-schema",
+        schema_json,
+    ]
+    if model:
+        cmd.extend(["--model", model])
+
+    log(f"Running wrap LLM (claude): {' '.join(cmd[:-2])} ...")
+    result = subprocess.run(
+        cmd,
+        input=prompt,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=child_env,
+        timeout=WRAP_TIMEOUT,
+        cwd=tmp_path,
+    )
+    if result.returncode != 0:
+        err_tail = (result.stderr or result.stdout or "").strip()[-500:]
+        raise RuntimeError(f"claude -p failed (code={result.returncode}): {err_tail}")
+    return extract_label_and_text(result.stdout, labels)
+
+
+def run_wrap_agy(
+    bin_path: str,
+    model: str,
+    prompt: str,
+    labels: list[str],
+    schema_path: Path,
+    child_env: dict[str, str],
+    tmp_path: Path,
+) -> tuple[str, str]:
+    cmd = [
+        bin_path,
+        "-p",
+        "--output-format",
+        "json",
+        "--json-schema",
+        str(schema_path),
+        "--disable-slash-commands",
+        "--effort",
+        WRAP_REASONING_EFFORT,
+    ]
+    if model:
+        cmd.extend(["--model", model])
+
+    log(f"Running wrap LLM (agy): {' '.join(cmd)}")
+    result = subprocess.run(
+        cmd,
+        input=prompt,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=child_env,
+        timeout=WRAP_TIMEOUT,
+        cwd=tmp_path,
+    )
+    if result.returncode != 0:
+        err_tail = (result.stderr or result.stdout or "").strip()[-500:]
+        raise RuntimeError(f"agy -p failed (code={result.returncode}): {err_tail}")
+    return extract_label_and_text(result.stdout, labels)
+
+
+WRAP_BACKENDS = {
+    "codex": run_wrap_codex,
+    "claude": run_wrap_claude,
+    "agy": run_wrap_agy,
+}
+
+
+def run_wrap_llm(backend: str, model: str, prompt: str, labels: list[str]) -> tuple[str, str]:
+    if backend == "none":
+        raise WrapBackendUnavailable("TTS_MODEL=none")
+
+    runner = WRAP_BACKENDS.get(backend)
+    if runner is None:
+        supported = ", ".join([*WRAP_BACKENDS.keys(), "none"])
+        raise RuntimeError(f"未対応のバックエンドです: {backend} ({supported} を指定してください)")
+
+    bin_path = shutil.which(backend)
+    if not bin_path:
+        raise WrapBackendUnavailable(f"{backend} コマンドがインストールされていません")
+
+    child_env = os.environ.copy()
+    child_env["TTS_WRAP_ACTIVE"] = "1"
+    child_env["CODEX_SAY_ENABLED"] = "false"
+    child_env["CLAUDE_SAY_ENABLED"] = "false"
+
+    with TemporaryDirectory(prefix="tts-wrap-") as tmpdir:
+        tmp_path = Path(tmpdir)
+        schema_path = tmp_path / "schema.json"
+        schema_path.write_text(
+            json.dumps(build_output_schema(labels), ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return runner(bin_path, model, prompt, labels, schema_path, child_env, tmp_path)
+
+
+def resolve_local_bin(name: str) -> str:
+    local_candidate = Path(__file__).resolve().parent / name
+    if local_candidate.is_file() and os.access(local_candidate, os.X_OK):
+        return str(local_candidate)
+    found = shutil.which(name)
+    if found:
+        return found
+    raise RuntimeError(f"TTS コマンド '{name}' が見つかりません")
+
+
+def speak(engine: str, text: str, *, aivis_style: str | None = None) -> int:
+    if engine == "aivis":
+        cmd = [resolve_local_bin("aivis")]
+        if aivis_style:
+            cmd.extend(["--style", aivis_style])
+        cmd.append("-")
+        log(f"Executing aivis (style={aivis_style or 'default'}, {len(text)} chars)")
+        result = subprocess.run(cmd, input=text, text=True)
+        return result.returncode
+    if engine == "voicevox":
+        cmd = [resolve_local_bin("voicevox"), text]
+        log(f"Executing voicevox ({len(text)} chars)")
+        result = subprocess.run(cmd)
+        return result.returncode
+    if engine == "say":
+        cmd = [resolve_local_bin("say"), text]
+        log(f"Executing say ({len(text)} chars)")
+        result = subprocess.run(cmd)
+        return result.returncode
+    raise RuntimeError(f"未対応の TTS_ENGINE です: {engine} (aivis / voicevox / say を指定してください)")
+
+
+def main() -> int:
+    if os.environ.get("TTS_WRAP_ACTIVE") == "1":
+        log("Skipping because TTS_WRAP_ACTIVE=1 (recursion guard)")
+        return 0
+
+    parser = argparse.ArgumentParser(description="wrap層LLMを通してキャラ口調で短く音声報告します。")
+    parser.add_argument("text", nargs="?", help="元の応答テキスト。- を指定すると標準入力から読み込みます")
+    parser.add_argument("--source", help="呼び出し元ツール名 (例: claude, codex)")
+    parser.add_argument("--engine", choices=["aivis", "voicevox", "say"], help="使用するTTSエンジン")
+    parser.add_argument(
+        "--model",
+        help="wrap層LLM指定: backend[:model] 形式 (例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / none)",
+    )
+    parser.add_argument("--character", help="キャラシートのパス")
+    parser.add_argument("--dry-run", action="store_true", help="TTSを再生せず変換後テキストを標準出力に表示")
+    args = parser.parse_args()
+
+    if args.text == "-" or (args.text is None and not sys.stdin.isatty()):
+        raw_text = sys.stdin.read()
+    else:
+        raw_text = args.text or ""
+
+    if not raw_text.strip():
+        log("Empty input, skipping")
+        return 0
+
+    style_map = parse_style_map(get_env_str("AIVIS_STYLE_MAP", ""))
+    labels = get_available_labels(style_map)
+    backend, model = parse_tts_model(args.model)
+
+    wrap_failed = False
+    mode = f"{backend}:{model}" if model else backend
+    try:
+        sheet_path = resolve_character_sheet(args.character)
+        if not sheet_path.is_file():
+            raise RuntimeError(f"キャラシートが見つかりません: {sheet_path}")
+        character_sheet = sheet_path.read_text(encoding="utf-8")
+        trimmed_text = truncate_input(raw_text, WRAP_MAX_INPUT)
+        prompt = build_wrap_prompt(character_sheet, trimmed_text, args.source, labels)
+        label, report = run_wrap_llm(backend, model, prompt, labels)
+    except WrapBackendUnavailable as exc:
+        mode = "static"
+        log(f"Wrap backend unavailable ({exc}); using static label fallback")
+        label, report = get_static_fallback_report(raw_text, labels)
+    except Exception as exc:
+        wrap_failed = True
+        mode = "error-fallback"
+        label = "error"
+        log(f"ERROR in wrap LLM ({backend}): {exc}")
+        print(f"tts-say wrap LLM error ({backend}): {exc}", file=sys.stderr)
+        report = FALLBACK_MESSAGE
+
+    chosen_style = choose_aivis_style(label, style_map)
+    log(f"Wrapped report (mode={mode}, label={label}, style={chosen_style}): {report}")
+    if args.dry_run:
+        print(f"[mode={mode} label={label} style={chosen_style or 'default'}]", file=sys.stderr)
+        print(report)
+        return 1 if wrap_failed else 0
+
+    engine = resolve_engine(args.engine)
+    try:
+        tts_code = speak(engine, report, aivis_style=chosen_style)
+        return 1 if wrap_failed else tts_code
+    except Exception as exc:
+        log(f"ERROR in TTS ({engine}): {exc}")
+        print(f"tts-say TTS error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
