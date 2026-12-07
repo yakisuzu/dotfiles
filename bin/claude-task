@@ -58,7 +58,7 @@
 #                                    直後に起動可能になったタスクと done 候補の epic を表示し、タスクの repo ルートで
 #                                    delete_git_merged_branch.sh を実行して merge 済み branch と worktree を片付ける
 #                                    (cwd が worktree 内なら実行せず案内のみ)
-#   claude-task launch-spec <id>     起動仕様を JSON で出力 {id, dir, worktree, prompt}。dir は本体 repo のルート、
+#   claude-task launch-spec <id>     起動仕様を JSON で出力 {id, dir, worktree, model, prompt}。model は種別の既定 (作業・依頼・スケジュール=sonnet / 分析=fable / epic=opus)。dir は本体 repo のルート、
 #                                    work は prompt に「起動後に EnterWorktree (name: task-<n>) で worktree を切る」指示を埋め込む
 #                                    (work 以外と git 外の dir では worktree 指示なし)。/hadou <n> (内部で /delegate task:) はこれをそのまま使う
 #   claude-task armed <id> [<job_id>]
@@ -558,6 +558,15 @@ cmd_adopt() {
   echo "$id"
 }
 
+# 種別ごとの起動モデルの既定 (claude --model に渡す alias)。ユーザーの明示 (model:) は呼び出し側が優先する
+model_for_type() {
+  case "$1" in
+    analysis) echo fable ;;
+    epic) echo opus ;;
+    *) echo sonnet ;;
+  esac
+}
+
 # /hadou <n> (内部で /delegate task:) が起動に使う決定的な仕様。起動 dir は常に本体 repo のルート (信頼済み dir で起動し、
 # 信頼確認を増やさない)。worktree は起動後に子 session 自身が EnterWorktree で切るよう指示文に埋め込む
 cmd_launch_spec() {
@@ -596,8 +605,8 @@ cmd_launch_spec() {
     prompt="[$id]"
   fi
   prompt+=$'\n\n'"$(jq -r .body <<<"$t")"
-  jq -n --arg id "$id" --arg dir "$root" --arg wt "$wt" --arg prompt "$prompt" \
-    '{id: $id, dir: $dir, worktree: $wt, prompt: $prompt}'
+  jq -n --arg id "$id" --arg dir "$root" --arg wt "$wt" --arg model "$(model_for_type "$type")" --arg prompt "$prompt" \
+    '{id: $id, dir: $dir, worktree: $wt, model: $model, prompt: $prompt}'
 }
 
 # 担当 session に注入する 1 行 (SessionStart hook が使う)。完了の仕方は種別で変わるため、文面を script で決める

@@ -27,7 +27,7 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
 
 番号ごとに `/delegate task: T-<n>` を Skill tool で呼ぶ (tmux window の起動・`claude-task launch-spec` によるプロンプトと dir の決定・session との紐付けは delegate 側が行う)。
 
-- モデルは delegate の既定 (sonnet)。ユーザーがモデルを明示したときだけ `model: <alias>` を足す
+- モデルは delegate の既定 (`launch-spec` が種別から決める)。ユーザーがモデルを明示したときだけ `model: <alias>` を足す
 - status が `inbox` (dir 未定) のタスクは起動できない。body から dir が一意に決まれば `claude-task set T-<n> dir=<dir>` してから起動し、決まらなければ報告して飛ばす
 - ブロック中 (blocked_by 未完了) と優先度 4 (その他) も番号指定なら起動してよい (明示指示のため)。1 行その旨を添える
 - 開始待ち (`start_on` が未来) は `launch-spec` が拒否するため起動できない。拒否メッセージ (開始日と `claude-task set T-<n> start_on=` で外せること) をそのまま報告して飛ばす。保留中 (`hold_until` が未来) は起動できる (催促文の作成など)

@@ -8,7 +8,7 @@ model: sonnet
 
 # Delegate Skill
 
-現在の tmux の中に新しい window を作り、そこで `claude --name <name> --model <model> <prompt>` を起動する。起動する session のモデルは既定で `sonnet` (`model:` で上書き可)。新しい window は現在の session とは独立した Claude Code session になり、渡したプロンプトがその session の最初の発言として自動送信される。
+現在の tmux の中に新しい window を作り、そこで `claude --name <name> --model <model> <prompt>` を起動する。起動する session のモデルは、`task:` 指定時は `launch-spec` の `model` (種別の既定)、それ以外は `sonnet` (`model:` で上書き可)。新しい window は現在の session とは独立した Claude Code session になり、渡したプロンプトがその session の最初の発言として自動送信される。
 
 このスキルが行うのは「別 window を起動してプロンプトを渡す」ことだけ。タスク管理 (`claude-task`) と紐付ける場合は `task:` を渡す。新 session には環境変数 `CLAUDE_TASK_ID` が渡り、SessionStart hook がタスクと session を自動で紐付ける (running 化)。ユーザー向けの入口は `/hadou <n>` で、タスクの起動はそこから呼ばれる。このスキルは裏方で、タスクに紐付けない切り出しが要るときだけ直接使う。
 
@@ -18,7 +18,7 @@ model: sonnet
 
 - `task: T-<n>` — 任意。`claude-task` のタスク ID。直後の 1 トークンを値として消費する。指定時は起動 dir とプロンプトを `claude-task launch-spec <id>` の出力で決める (自分で組み立てない)。`dir:` との併用は不可 (起動 dir は常に本体 repo のルート)。
 - `dir: <path>` — 任意。新 session の作業ディレクトリ。直後の 1 トークン (空白区切り) を値として消費する。省略時は現在の cwd。worktree を切ってから渡したい場合は、先に `/wt` で worktree を作成し、そのパスを `dir:` に指定する。
-- `model: <alias>` — 任意。起動する session のモデル (`sonnet` / `opus` / `fable` 等のエイリアスか正式名)。直後の 1 トークンを値として消費する。省略時は `sonnet`。ユーザーが「opus で」のように明示したときだけ変える。
+- `model: <alias>` — 任意。起動する session のモデル (`sonnet` / `opus` / `fable` 等のエイリアスか正式名)。直後の 1 トークンを値として消費する。省略時は `task:` 指定なら `launch-spec` の `model`、無ければ `sonnet`。ユーザーが「opus で」のように明示したときだけ変える。
 - プロンプト本体 — `task:` / `dir:` / `model:` として認識した部分を除いた残り全文 (前後どちらにあってもよい) をそのままプロンプトとして扱う。`prompt:` のようなキーワードは不要。
 
 name は受け付けない。window / session の名前は常に Steps 1 でプロンプトの内容から自動生成する。
@@ -29,7 +29,7 @@ name は受け付けない。window / session の名前は常に Steps 1 でプ�
 
 1. **プロンプトを確定し、name を生成する**
    - `task:` があれば `claude-task show <id>` で JSON を読む。status が `done` / `dropped` なら起動せず報告して止める。`running` で session が生きている (`claude-task ls` の返事待ち/実行中に出ている) なら二重起動になるため止めて報告する。
-   - `task:` 指定時: `claude-task launch-spec <id>` の `prompt` をそのままプロンプトにする (先頭の `[T-<n>]` と、作業 (work) なら起動後に EnterWorktree で worktree を切る指示、それ以外の種別なら worktree を切らない指示が埋め込み済み)。残り全文があれば `prompt` の末尾に改行 2 つを挟んで追記する。
+   - `task:` 指定時: `claude-task launch-spec <id>` の `prompt` をそのままプロンプトにする (先頭の `[T-<n>]` と、作業 (work) なら起動後に EnterWorktree で worktree を切る指示、それ以外の種別なら worktree を切らない指示が埋め込み済み)。`model` は種別の既定 (作業・依頼・スケジュール=sonnet / 分析=fable / epic=opus) で、後段の `SPEC_MODEL` として使う (`model:` の明示が優先)。残り全文があれば `prompt` の末尾に改行 2 つを挟んで追記する。
    - `task:` 無し: `dir:` を取り除いた残り全文をプロンプトとする。
    - プロンプトの内容が全く特定できない場合のみ、ここで止めてユーザーに確認する。
    - プロンプトの内容を要約した 2〜4 単語程度の kebab-case 名を自分で生成する (英数字・ハイフンのみ、日本語の要旨はローマ字化や英訳で短く)。例: 「issue #123 の事前リファクタ (Foo を Bar に分離) をやって」→ `refactor-foo-bar` のような名前にする。
@@ -59,7 +59,7 @@ name は受け付けない。window / session の名前は常に Steps 1 でプ�
    ```bash
    NAME_Q=$(printf %q "$NAME")
    PROMPT_Q=$(printf %q "$PROMPT")
-   MODEL_Q=$(printf %q "${MODEL:-sonnet}")
+   MODEL_Q=$(printf %q "${MODEL:-${SPEC_MODEL:-sonnet}}")
    CMD="claude --name $NAME_Q --model $MODEL_Q $PROMPT_Q"
    # task: 無し
    tmux new-window -d -n "$NAME" -c "$DIR" "$CMD"
