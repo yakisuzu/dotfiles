@@ -22,6 +22,7 @@ if [ ! -x "$TTS_BIN" ]; then
   TTS_BIN="$(command -v tts-say || true)"
 fi
 [ -n "$TTS_BIN" ] || exit 0
+TTS_QUEUE="$SCRIPT_DIR/codex-tts-queue.py"
 
 if [ "$PAYLOAD" = "--permission-request" ]; then
   detail=$(jq -r '
@@ -34,7 +35,7 @@ if [ "$PAYLOAD" = "--permission-request" ]; then
   if [ -n "$detail" ]; then
     msg="$msg $detail"
   fi
-  printf '%s' "$msg" | "$TTS_BIN" --source codex --literal -
+  printf '%s' "$msg" | python3 "$TTS_QUEUE" "$TTS_BIN" --source codex --literal -
   exit $?
 fi
 
@@ -47,4 +48,4 @@ if [ -z "$msg" ]; then
   exit 0
 fi
 
-printf '%s' "$msg" | "$TTS_BIN" --source codex -
+printf '%s' "$msg" | python3 "$TTS_QUEUE" "$TTS_BIN" --source codex -
