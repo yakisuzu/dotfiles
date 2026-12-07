@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>WiFiMonitor</string>
+  <key>CFBundleIdentifier</key><string>local.wifi-monitor-gui</string>
+  <key>CFBundleName</key><string>WiFi Monitor</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.1.2</string>
+  <key>CFBundleVersion</key><string>4</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocationUsageDescription</key><string>周辺の Wi-Fi の SSID と BSSID を一覧に表示するために使います。</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>周辺の Wi-Fi の SSID と BSSID を一覧に表示するために使います。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>接続中の自宅ルーターの応答時間と状態を読み取るために使います。</string>
+</dict></plist>
