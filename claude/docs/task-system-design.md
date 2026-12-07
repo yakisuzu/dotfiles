@@ -51,6 +51,7 @@
 ## 7. session との紐付け
 
 - `/hadou <n>` は内部で `/delegate task: T-n` を呼ぶ。delegate は `claude-task launch-spec` の dir / prompt で、`tmux new-window -e CLAUDE_TASK_ID=T-n` により環境変数を渡し、SessionStart hook (`init-session.sh`) が `claude-task link` する。プロンプト文の解析に依存しない決定的な紐付け。
+- **起動モデルは種別で決める**: `launch-spec` が `model` を返す (作業・依頼・スケジュール=sonnet / 分析=fable / epic=opus)。分析は結論の質が成果物そのもので広い視点が効き、件数も少ない。epic は振り分けと進捗管理の堅実さが要る。作業は件数が多くコストを抑える。delegate と GUI はこの値を使い、`model:` の明示だけが上書きする。
 - resume/compact 時は `claude-task id-of-session` で逆引きし、担当タスクを再注入する (adopt 済み session も対象)。
 - SessionEnd では何もしない。session が消えた running タスクは `ls` の「要確認」に出し、done にするかは人が決める。
 - statusLine は `claude-task statusline` が stdin の `session_id` から担当タスクを引き、`line` (`ls --table` と同じ状態判定) の 1 行を出す。表示用に summary / next を別ファイルへ保存する案は、claude-task とずれる二重管理になるため採らない (表示はすべて既存の保存値と導出値から作る)。

@@ -165,7 +165,8 @@ func launchTask(_ id: String) -> String {
     }
     guard let session = best?.1 else { return "tmux client が無い (tmux に attach した端末が必要)" }
     let name = "task-" + id.replacingOccurrences(of: "T-", with: "")
-    let cmd = "claude --name \(shq(name)) --model sonnet \(shq(prompt))"
+    let model = (j["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "sonnet"  // 種別の既定は launch-spec が決める
+    let cmd = "claude --name \(shq(name)) --model \(shq(model)) \(shq(prompt))"
     let w = tmux(["new-window", "-d", "-P", "-F", "#{session_name}:#{window_id}.#{pane_id}", "-t", "=" + session + ":",
                   "-n", name, "-c", dir, "-e", "CLAUDE_TASK_ID=" + id, cmd])
     guard w.ok else { return "tmux new-window に失敗 (dir: \(dir))" }

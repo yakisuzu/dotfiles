@@ -586,6 +586,7 @@ def main() -> int:
         help="wrap層LLM指定: backend[:model] 形式 (例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / none)",
     )
     parser.add_argument("--character", help="共通ルールに追加するキャラシートのパス (環境変数より優先)")
+    parser.add_argument("--literal", action="store_true", help="変換せず入力テキストをそのまま読み上げます")
     parser.add_argument("--dry-run", action="store_true", help="TTSを再生せず変換後テキストを標準出力に表示")
     args = parser.parse_args()
 
@@ -600,29 +601,34 @@ def main() -> int:
 
     style_map = parse_style_map(get_env_str("AIVIS_STYLE_MAP", ""))
     labels = get_available_labels(style_map)
-    backend, model = parse_tts_model(args.model)
-
     wrap_failed = False
     chosen_style: str | None = None
-    mode = f"{backend}:{model}" if model else backend
-    try:
-        speech_rules = load_speech_rules(args.character)
-        trimmed_text = truncate_input(raw_text, WRAP_MAX_INPUT)
-        prompt = build_wrap_prompt(speech_rules, trimmed_text, args.source, labels, style_map)
-        label, chosen_style, report = run_wrap_llm(backend, model, prompt, labels, style_map)
-    except WrapBackendUnavailable as exc:
-        mode = "static"
-        log(f"Wrap backend unavailable ({exc}); using static label fallback")
-        label, report = get_static_fallback_report(raw_text, labels)
+    if args.literal:
+        mode = "literal"
+        label = classify_label_heuristic(raw_text, labels)
         chosen_style = choose_aivis_style(label, style_map)
-    except Exception as exc:
-        wrap_failed = True
-        mode = "error-fallback"
-        label = "error"
-        log(f"ERROR in wrap LLM ({backend}): {exc}")
-        print(f"tts-say wrap LLM error ({backend}): {exc}", file=sys.stderr)
-        report = FALLBACK_MESSAGE
-        chosen_style = choose_aivis_style(label, style_map)
+        report = raw_text
+    else:
+        backend, model = parse_tts_model(args.model)
+        mode = f"{backend}:{model}" if model else backend
+        try:
+            speech_rules = load_speech_rules(args.character)
+            trimmed_text = truncate_input(raw_text, WRAP_MAX_INPUT)
+            prompt = build_wrap_prompt(speech_rules, trimmed_text, args.source, labels, style_map)
+            label, chosen_style, report = run_wrap_llm(backend, model, prompt, labels, style_map)
+        except WrapBackendUnavailable as exc:
+            mode = "static"
+            log(f"Wrap backend unavailable ({exc}); using static label fallback")
+            label, report = get_static_fallback_report(raw_text, labels)
+            chosen_style = choose_aivis_style(label, style_map)
+        except Exception as exc:
+            wrap_failed = True
+            mode = "error-fallback"
+            label = "error"
+            log(f"ERROR in wrap LLM ({backend}): {exc}")
+            print(f"tts-say wrap LLM error ({backend}): {exc}", file=sys.stderr)
+            report = FALLBACK_MESSAGE
+            chosen_style = choose_aivis_style(label, style_map)
 
     log(f"Wrapped report (mode={mode}, label={label}, style={chosen_style}): {report}")
     if args.dry_run:

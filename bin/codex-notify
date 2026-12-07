@@ -24,7 +24,18 @@ fi
 [ -n "$TTS_BIN" ] || exit 0
 
 if [ "$PAYLOAD" = "--permission-request" ]; then
-  exec "$TTS_BIN" --source codex --model none "承認が必要です。"
+  detail=$(jq -r '
+    def nonblank: strings | gsub("^\\s+|\\s+$"; "") | select(length > 0);
+    (try (.tool_input.description | nonblank) catch empty)
+    // (.tool_name | nonblank)
+    // empty
+  ' 2>/dev/null || true)
+  msg="承認が必要です。"
+  if [ -n "$detail" ]; then
+    msg="$msg $detail"
+  fi
+  printf '%s' "$msg" | "$TTS_BIN" --source codex --literal -
+  exit $?
 fi
 
 if [ -z "$PAYLOAD" ]; then
