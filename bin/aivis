@@ -5,6 +5,7 @@ Usage:
   aivis "テキスト"
   printf '%s\n' "テキスト" | aivis -
   aivis --speaker まお --style あまあま "テキスト"
+  aivis --output speech.wav "テキスト"
   aivis --list
   aivis --start
   aivis --stop
@@ -145,6 +146,7 @@ def main() -> int:
         help="テンポの緩急 (tempoDynamicsScale)。未指定時は AIVIS_TEMPO_DYNAMICS を参照",
     )
     parser.add_argument("--list", action="store_true", help="利用できる話者名・スタイル名・IDを表示")
+    parser.add_argument("--output", type=Path, help="再生せず WAV を指定パスに保存")
     parser.add_argument("--start", action="store_true", help="AivisSpeech Docker コンテナを起動（未作成なら作成）")
     parser.add_argument(
         "--data-dir",
@@ -227,10 +229,13 @@ def main() -> int:
                 query_data["tempoDynamicsScale"] = args.tempo_dynamics
             query = json.dumps(query_data, ensure_ascii=False).encode("utf-8")
         audio = request(base, "synthesis", query=params, body=query)
-        with TemporaryDirectory(prefix="aivis-") as directory:
-            wav = Path(directory) / "notification.wav"
-            wav.write_bytes(audio)
-            subprocess.run(["afplay", str(wav)], check=True)
+        if args.output is not None:
+            args.output.write_bytes(audio)
+        else:
+            with TemporaryDirectory(prefix="aivis-") as directory:
+                wav = Path(directory) / "notification.wav"
+                wav.write_bytes(audio)
+                subprocess.run(["afplay", str(wav)], check=True)
     except HTTPError as error:
         sys.exit(f"AivisSpeech Engine の API エラー (HTTP {error.code})。")
     except (URLError, TimeoutError) as error:
@@ -238,7 +243,7 @@ def main() -> int:
             sys.exit(f"この実行環境では {base} への接続が許可されていません ({error.reason})。")
         sys.exit(f"{base} への通信に失敗しました。AivisSpeech の起動を確認してください ({error})。")
     except (OSError, subprocess.CalledProcessError) as error:
-        sys.exit(f"音声を再生できませんでした ({error})。")
+        sys.exit(f"音声を出力できませんでした ({error})。")
     return 0
 
 

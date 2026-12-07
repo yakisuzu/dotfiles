@@ -2,6 +2,7 @@
 
 # VOICEVOX API wrapper
 # Usage: voicevox "テキスト"
+#        voicevox --output speech.wav "テキスト"
 #        voicevox --start
 
 set -e
@@ -27,8 +28,19 @@ if [ "$1" = "--stop" ]; then
   exit 0
 fi
 
+OUTPUT=""
+if [ "$1" = "--output" ]; then
+  if [ "$#" -ne 3 ] || [ -z "$2" ]; then
+    echo "Usage: voicevox --output speech.wav \"テキスト\"" >&2
+    exit 1
+  fi
+  OUTPUT="$2"
+  shift 2
+fi
+
 if [ -z "$1" ]; then
   echo "Usage: voicevox \"テキスト\"" >&2
+  echo "       voicevox --output speech.wav \"テキスト\"" >&2
   echo "       voicevox --start" >&2
   echo "       voicevox --stop" >&2
   echo "" >&2
@@ -41,24 +53,24 @@ fi
 
 TEXT="$1"
 
-# 一時ファイル
-TEMP_QUERY=$(mktemp)
-TEMP_WAV=$(mktemp).wav
+TEMP_DIR=$(mktemp -d)
+trap 'rm -rf -- "$TEMP_DIR"' EXIT
+TEMP_WAV="$TEMP_DIR/speech.wav"
+BASE_URL="http://${VOICEVOX_HOST}:${VOICEVOX_PORT}"
+ENCODED_TEXT=$(printf '%s' "$TEXT" | jq -sRr @uri)
 
-# クリーンアップ
-trap "rm -f $TEMP_QUERY $TEMP_WAV" EXIT
+curl -fsS --max-time 180 -X POST \
+  "$BASE_URL/audio_query?text=$ENCODED_TEXT&speaker=$SPEAKER" \
+  -o "$TEMP_DIR/query.json"
 
-# audio_query取得（POSTメソッドで送信）
-curl -s -X POST \
-  "http://${VOICEVOX_HOST}:${VOICEVOX_PORT}/audio_query?text=$(echo -n "${TEXT}" | jq -sRr @uri)&speaker=${SPEAKER}" \
-  -o "$TEMP_QUERY"
-
-# 音声合成
-curl -s -X POST \
-  "http://${VOICEVOX_HOST}:${VOICEVOX_PORT}/synthesis?speaker=${SPEAKER}" \
+curl -fsS --max-time 180 -X POST \
+  "$BASE_URL/synthesis?speaker=$SPEAKER" \
   -H "Content-Type: application/json" \
-  -d @"$TEMP_QUERY" \
+  --data-binary @"$TEMP_DIR/query.json" \
   -o "$TEMP_WAV"
 
-# 再生（macOS）- 再生完了まで待機
-afplay "$TEMP_WAV"
+if [ -n "$OUTPUT" ]; then
+  cp -- "$TEMP_WAV" "$OUTPUT"
+else
+  afplay "$TEMP_WAV"
+fi

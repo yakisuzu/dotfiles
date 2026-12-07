@@ -8,6 +8,8 @@
 wrap層LLMが未インストール（または TTS_MODEL=none）の場合は、
 生テキストを流さずラベル別の固定文言を読み上げます。
 
+VOICEVOX / AivisSpeech の複数文の再生では、初回に macOS の swiftc でプレイヤーをビルドします。
+
 Usage:
   tts-say "LLMの応答テキスト"
   printf '%s' "$msg" | tts-say -
@@ -24,7 +26,9 @@ Environment variables:
 """
 
 import argparse
+from collections.abc import Callable
 from datetime import datetime, timezone
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -34,6 +38,8 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+
+from tts_audio_queue import WavPlaybackQueue
 
 
 MAX_LOG_SIZE = 1024 * 1024
@@ -510,18 +516,36 @@ def resolve_local_bin(name: str) -> str:
 
 
 def speak(engine: str, text: str, *, aivis_style: str | None = None) -> int:
+    if engine in ("aivis", "voicevox"):
+        parts = re.findall(r".+?(?:。+[」』）】]*|$)", text, re.DOTALL)
+        sentences = [part.strip() for part in parts if part.strip()]
+        with TemporaryDirectory(prefix="tts-audio-") as directory:
+            synthesize = partial(run_tts, engine, aivis_style=aivis_style, temporary_dir=directory)
+            if len(sentences) > 1:
+                return speak_queued(sentences, synthesize, Path(directory))
+            return synthesize(text)
+    return run_tts(engine, text, aivis_style=aivis_style)
+
+
+def run_tts(
+    engine: str, text: str, output: Path | None = None, *, aivis_style: str | None = None,
+    temporary_dir: str | None = None,
+) -> int:
+    output_args = ["--output", str(output)] if output is not None else []
+    # Include the engine wrappers' own scratch files in the same cleanup.
+    env = {**os.environ, "TMPDIR": temporary_dir} if temporary_dir is not None else None
     if engine == "aivis":
         cmd = [resolve_local_bin("aivis")]
         if aivis_style:
             cmd.extend(["--style", aivis_style])
-        cmd.append("-")
+        cmd.extend([*output_args, "-"])
         log(f"Executing aivis (style={aivis_style or 'default'}, {len(text)} chars)")
-        result = subprocess.run(cmd, input=text, text=True)
+        result = subprocess.run(cmd, input=text, text=True, env=env)
         return result.returncode
     if engine == "voicevox":
-        cmd = [resolve_local_bin("voicevox"), text]
+        cmd = [resolve_local_bin("voicevox"), *output_args, text]
         log(f"Executing voicevox ({len(text)} chars)")
-        result = subprocess.run(cmd)
+        result = subprocess.run(cmd, env=env)
         return result.returncode
     if engine == "say":
         cmd = [resolve_local_bin("say"), text]
@@ -529,6 +553,23 @@ def speak(engine: str, text: str, *, aivis_style: str | None = None) -> int:
         result = subprocess.run(cmd)
         return result.returncode
     raise RuntimeError(f"未対応の TTS_ENGINE です: {engine} (aivis / voicevox / say を指定してください)")
+
+
+def speak_queued(
+    sentences: list[str], synthesize: Callable[[str, Path], int], directory: Path,
+) -> int:
+    with WavPlaybackQueue(directory) as playback:
+        for index, sentence in enumerate(sentences, start=1):
+            wav = directory / f"{index}.wav"
+            log(f"Synthesizing sentence {index}/{len(sentences)} ({len(sentence)} chars)")
+            returncode = synthesize(sentence, wav)
+            if returncode:
+                playback.finish()
+                return returncode
+            playback.enqueue(wav)
+            log(f"Queued sentence {index}/{len(sentences)}")
+        playback.finish()
+    return 0
 
 
 def main() -> int:

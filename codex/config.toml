@@ -7,3 +7,11 @@ model_reasoning_effort = "medium"
 
 [tui]
 alternate_screen = "never"
+
+[[hooks.PermissionRequest]]
+
+[[hooks.PermissionRequest.hooks]]
+type = "command"
+command = "bash -lc 'exec \"$HOME/dotfiles/bin/codex-notify\" --permission-request'"
+async = true
+statusMessage = "承認待ちの音声通知"
