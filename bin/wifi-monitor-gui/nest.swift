@@ -133,8 +133,8 @@ final class NestRequests: ObservableObject {
         }
     }
 
-    func reboot(_ group: NestGroup) async {
-        guard !busy, let accessToken, selected?.id == group.id, group.validID else { return }
+    func reboot(_ group: NestGroup) async -> Bool {
+        guard !busy, let accessToken, selected?.id == group.id, group.validID else { return false }
         busy = true
         selectedID = ""
         defer { busy = false }
@@ -146,11 +146,14 @@ final class NestRequests: ObservableObject {
                 let operation: Operation?
             }
             let state = (try? JSONDecoder().decode(Reply.self, from: data))?.operation?.operationState
-            response = state == "CREATED"
+            let accepted = state == "CREATED"
+            response = accepted
                 ? "\(group.label) の再起動リクエストが受理されました。復帰は品質履歴で確認できます。"
                 : "Googleから応答がありましたが、再起動の受理は確認できませんでした。再送する前にGoogle Homeで状態を確認してください。"
+            return accepted
         } catch {
             response = "\(error.localizedDescription) 再送する前にGoogle Homeで状態を確認してください。"
+            return false
         }
     }
 
@@ -200,6 +203,7 @@ final class NestRequests: ObservableObject {
 
 struct NestRequestsView: View {
     let gateway: String?
+    var onRebootAccepted: ((String) -> Void)? = nil
     @StateObject private var model = NestRequests()
     @StateObject private var confirmation = Confirmation()
 
@@ -255,7 +259,11 @@ struct NestRequestsView: View {
         .confirmationDialog("メッシュを再起動しますか？", isPresented: $confirmation.showing,
                             titleVisibility: .visible, presenting: confirmation.group) { group in
             Button("再起動リクエストを送信", role: .destructive) {
-                Task { await model.reboot(group) }
+                Task {
+                    if await model.reboot(group) {
+                        onRebootAccepted?(group.label)
+                    }
+                }
             }
             Button("キャンセル", role: .cancel) {}
         } message: { group in

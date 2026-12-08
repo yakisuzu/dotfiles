@@ -6,7 +6,9 @@ private enum Field: String, CaseIterable, Identifiable {
     case width = "チャネル幅", occupied = "占有 ch", rssi = "受信強度（RSSI）", noise = "ノイズ"
     case snr = "信号とノイズの差（SNR）", phy = "PHY", busy = "チャネル使用率", dfs = "DFS"
     case tx = "送信リンク", rx = "受信リンク", retries = "送信再送回数", gateway = "ゲートウェイ"
-    case rtt = "最新 RTT", loss = "5分間のロス", median = "RTT 中央値", p95 = "RTT p95", maximum = "RTT 最大"
+    case rtt = "GW RTT", loss = "GW 5分ロス", median = "GW 中央値", p95 = "GW p95", maximum = "GW 最大"
+    case wanRTT = "WAN RTT", wanLoss = "WAN 5分ロス", wanP95 = "WAN p95"
+    case dnsRTT = "DNS 応答", dnsMedian = "DNS 中央値"
     case scan = "スキャン", timestamp = "時刻"
 
     var id: Self { self }
@@ -31,9 +33,14 @@ private enum Field: String, CaseIterable, Identifiable {
         case .gateway: return "Macから見た最初のIPv4ルーター。ここへの測定で宅内側の遅延やロスを観察できます。"
         case .rtt: return "Macから自宅ゲートウェイへの往復時間。小さいほど応答が速く、急な上昇は遅延の手掛かりです。"
         case .loss: return "直近5分間で、ゲートウェイが応答しなかったpingの割合。スキャン中や測定不能の回は除きます。"
-        case .median: return "直近5分間のRTTの真ん中の値。普段の応答時間の目安です。"
-        case .p95: return "直近5分間の有効な応答のうち約95%がこの時間以内。ときどき発生する遅延を見つけやすい値です。"
-        case .maximum: return "直近5分間に応答が返ったpingのうち、最も長かった往復時間。"
+        case .median: return "直近5分間のゲートウェイRTTの真ん中の値。普段の応答時間の目安です。"
+        case .p95: return "直近5分間のゲートウェイ応答のうち約95%がこの時間以内。ときどき発生する遅延を見つけやすい値です。"
+        case .maximum: return "直近5分間に応答が返ったゲートウェイpingのうち、最も長かった往復時間。"
+        case .wanRTT: return "外部（\(WiFiProbe.wanTarget)）へのping往復時間。GWが正常でWANだけ悪化していれば回線・ルーター外側の問題と切り分けられます。"
+        case .wanLoss: return "直近5分間で外部（\(WiFiProbe.wanTarget)）から応答がなかったpingの割合。"
+        case .wanP95: return "直近5分間の外部（\(WiFiProbe.wanTarget)）RTTの95パーセンタイル。"
+        case .dnsRTT: return "システムのDNSで \(WiFiProbe.dnsTarget) を名前解決するのにかかった時間（dig）。"
+        case .dnsMedian: return "直近5分間のDNS解決時間の中央値。"
         case .scan: return "この測定が周辺Wi-Fiのスキャンと重なったかを示します。重なった測定は5分間の集計から除きます。"
         case .timestamp: return "Macが通信品質を測定したローカル時刻。"
         }
@@ -198,13 +205,18 @@ struct MonitorView: View {
                 historyTab
                     .tabItem { Label("品質履歴", systemImage: "clock") }
                     .tag(Monitor.Tab.history)
-                NestRequestsView(gateway: model.latest?.gateway)
-                    .tabItem { Label("Nest リクエスト", systemImage: "network") }
-                    .tag(Monitor.Tab.nest)
+                diagnosticsTab
+                    .tabItem { Label("検証・イベント", systemImage: "waveform.path.ecg") }
+                    .tag(Monitor.Tab.diagnostics)
+                NestRequestsView(gateway: model.latest?.gateway) { label in
+                    model.recordEvent(kind: "nest_reboot", summary: "Nest 再起動リクエスト受理", detail: label)
+                }
+                .tabItem { Label("Nest リクエスト", systemImage: "network") }
+                .tag(Monitor.Tab.nest)
             }
             .padding(12)
         }
-        .frame(minWidth: 900, minHeight: 520)
+        .frame(minWidth: 960, minHeight: 560)
         .toolbar {
             ToolbarItemGroup {
                 Button {
@@ -250,6 +262,8 @@ struct MonitorView: View {
         let current = model.latest
         let link = current?.link
         let quality = model.quality
+        let wan = model.wanQuality
+        let dns = model.dnsQuality
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -266,17 +280,20 @@ struct MonitorView: View {
                 Spacer()
                 if model.paused { Text("一時停止中").foregroundStyle(.secondary) }
             }
-            HStack(spacing: 20) {
+            HStack(spacing: 18) {
                 metric(.loss, quality.loss)
                 metric(.p95, quality.p95)
                 metric(.rtt, current?.ping.label ?? "—")
-                metric(.median, quality.median)
-                metric(.maximum, quality.maximum)
+                metric(.wanLoss, wan.loss)
+                metric(.wanP95, wan.p95)
+                metric(.wanRTT, current?.wanPing.label ?? "—")
+                metric(.dnsRTT, current?.dnsPing.label ?? "—")
+                metric(.dnsMedian, dns.median)
                 metric(.gateway, current?.gateway ?? "—")
                 Spacer(minLength: 0)
             }
             Divider()
-            HStack(spacing: 20) {
+            HStack(spacing: 18) {
                 metric(.busy, percent(current?.radio?.busy))
                 metric(.rssi, measured(link?.rssi, unit: "dBm"), label: "RSSI")
                 metric(.noise, measured(link?.noise, unit: "dBm"))
@@ -371,9 +388,20 @@ struct MonitorView: View {
                 (model.latest?.link?.channel != nil && model.latest?.link?.ssid == nil) {
                 nameAvailability
             }
+            autoSwitchBar
             Table(rows) {
                 TableColumn("Wi-Fi名（SSID）") { row in
                     HStack(spacing: 6) {
+                        if let ssid = row.ssid, row.channel.band > 0 {
+                            let target = SwitchTarget(ssid: ssid, band: row.channel.band)
+                            Toggle("", isOn: Binding(
+                                get: { model.autoSwitchTargets.contains(target) },
+                                set: { _ in model.toggleAutoSwitchTarget(target) }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(.checkbox)
+                            .help("「\(target.label)」を自動切替の候補に含めます（アプリ起動中のみ有効・保存されません）。")
+                        }
                         if let connected = snapshot?.connectedBSSID, connected == row.bssid {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
@@ -385,7 +413,7 @@ struct MonitorView: View {
                             .textSelection(.enabled)
                             .help(row.ssid == nil ? "このスキャンではWi-Fi名を取得できませんでした。番号はスキャン内の表示順です。" : Field.ssid.detail)
                     }
-                }.width(min: 125, ideal: 170)
+                }.width(min: 145, ideal: 190)
                 TableColumn("BSSID") { row in
                     Text(row.bssid ?? "未取得").monospaced().textSelection(.enabled).help(Field.bssid.detail)
                 }
@@ -453,6 +481,99 @@ struct MonitorView: View {
         .font(.callout)
     }
 
+    private var autoSwitchBar: some View {
+        let selected = model.autoSwitchTargets.sorted()
+        let ssids = model.autoSwitchSSIDList
+        let currentTarget: SwitchTarget? = {
+            guard let ssid = model.latest?.link?.ssid, let band = model.latest?.link?.channel?.band, band > 0 else { return nil }
+            return SwitchTarget(ssid: ssid, band: band)
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Toggle("自動切替", isOn: $model.autoSwitchEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .help("チェックした SSID＋帯域（2.4/5/6 GHz）間で、候補外帯域への落下・ロス・高遅延(80ms以上)・2.4GHz停滞が約15秒続いたときに自動で切り替えます（クールダウン90秒・設定はローカルに暗号化保存）。")
+                if selected.isEmpty {
+                    Text("下の表で候補（SSID＋帯域）にチェックを入れてください")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("候補:")
+                        .foregroundStyle(.secondary)
+                    ForEach(selected, id: \.self) { target in
+                        let isCurrent = currentTarget == target
+                        Button {
+                            Task { await model.switchToTarget(target, automatic: false, reason: "手動切替") }
+                        } label: {
+                            Text(isCurrent ? "\(target.label) ✓" : "\(target.label)")
+                        }
+                        .controlSize(.small)
+                        .disabled(isCurrent || model.switchingTarget != nil)
+                    }
+                }
+                if model.switchingTarget != nil {
+                    ProgressView().controlSize(.small)
+                }
+                Spacer(minLength: 0)
+                if let status = model.lastSwitchStatus {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            if !ssids.isEmpty {
+                HStack(spacing: 8) {
+                    Text("切替用パス（ローカル暗号化保存）:")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if ssids.count > 1 {
+                        Picker("対象SSID", selection: $model.passwordTargetSSID) {
+                            ForEach(ssids, id: \.self) { ssid in
+                                Text(model.ssidPasswords[ssid] != nil ? "\(ssid)（設定済）" : ssid).tag(ssid)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .controlSize(.small)
+                    } else if let only = ssids.first {
+                        Text(model.ssidPasswords[only] != nil ? "\(only)（設定済）" : only)
+                            .font(.caption.monospaced())
+                    }
+                    SecureField("WPA2/WPA3 切替時に必要", text: $model.passwordInput)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .frame(width: 210)
+                        .onSubmit {
+                            let ssid = model.passwordTargetSSID.isEmpty ? (ssids.first ?? "") : model.passwordTargetSSID
+                            model.setSessionPassword(for: ssid, password: model.passwordInput)
+                            model.passwordInput = ""
+                        }
+                    Button("設定") {
+                        let ssid = model.passwordTargetSSID.isEmpty ? (ssids.first ?? "") : model.passwordTargetSSID
+                        model.setSessionPassword(for: ssid, password: model.passwordInput)
+                        model.passwordInput = ""
+                    }
+                    .controlSize(.small)
+                    .disabled(model.passwordInput.isEmpty)
+                    if let activeSSID = (model.passwordTargetSSID.isEmpty ? ssids.first : model.passwordTargetSSID),
+                       model.ssidPasswords[activeSSID] != nil {
+                        Button("消去") {
+                            model.setSessionPassword(for: activeSSID, password: "")
+                        }
+                        .controlSize(.small)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+        .font(.callout)
+    }
+
     private var historyTab: some View {
         VStack(alignment: .leading, spacing: 9) {
             Table(Array(model.samples.reversed())) {
@@ -460,33 +581,189 @@ struct MonitorView: View {
                     Text(row.date, format: .dateTime.month().day().hour().minute().second())
                         .monospacedDigit()
                         .help(Field.timestamp.detail)
-                }.width(min: 96, ideal: 133)
+                }.width(min: 96, ideal: 128)
                 TableColumn("SSID / BSSID") { row in
                     Text(row.link?.ssid ?? row.link?.bssid ?? "—").textSelection(.enabled)
                         .help([row.link?.ssid, row.link?.bssid, Field.bssid.detail].compactMap { $0 }.joined(separator: "\n"))
-                }.width(min: 115, ideal: 152)
+                }.width(min: 105, ideal: 138)
                 TableColumn("接続チャネル") { row in
                     Text(row.link?.channel?.label ?? "—").monospacedDigit().help(Field.channel.detail)
-                }.width(min: 133, ideal: 159)
-                TableColumn("RSSI") { row in Text(measured(row.link?.rssi, unit: "dBm")).help(Field.rssi.detail) }.width(70)
-                TableColumn("送信リンク") { row in Text(rate(row.link?.rate)).monospacedDigit().help(Field.tx.detail) }.width(91)
-                TableColumn("使用率") { row in Text(percent(row.radio?.busy)).monospacedDigit().help(Field.busy.detail) }.width(58)
-                TableColumn("ゲートウェイ RTT") { row in
+                }.width(min: 125, ideal: 148)
+                TableColumn("RSSI") { row in Text(measured(row.link?.rssi, unit: "dBm")).help(Field.rssi.detail) }.width(64)
+                TableColumn("送信リンク") { row in Text(rate(row.link?.rate)).monospacedDigit().help(Field.tx.detail) }.width(84)
+                TableColumn("使用率") { row in Text(percent(row.radio?.busy)).monospacedDigit().help(Field.busy.detail) }.width(54)
+                TableColumn("GW RTT") { row in
                     Text(row.ping.label)
                         .monospacedDigit()
                         .foregroundStyle(row.ping.rtt.map { $0 >= 100 } ?? false ? Color.orange : Color.primary)
                         .help(Field.rtt.detail)
-                }.width(min: 121, ideal: 170)
-                TableColumn("スキャン") { row in Text(row.duringScan ? "実行中" : "—").help(Field.scan.detail) }.width(62)
+                }.width(min: 74, ideal: 92)
+                TableColumn("WAN RTT") { row in
+                    Text(row.wanPing.label)
+                        .monospacedDigit()
+                        .foregroundStyle(row.wanPing.rtt.map { $0 >= 100 } ?? false ? Color.orange : Color.primary)
+                        .help(Field.wanRTT.detail)
+                }.width(min: 74, ideal: 92)
+                TableColumn("DNS") { row in
+                    Text(row.dnsPing.label)
+                        .monospacedDigit()
+                        .foregroundStyle(row.dnsPing.rtt.map { $0 >= 100 } ?? false ? Color.orange : Color.primary)
+                        .help(Field.dnsRTT.detail)
+                }.width(min: 68, ideal: 84)
+                TableColumn("スキャン") { row in Text(row.duringScan ? "実行中" : "—").help(Field.scan.detail) }.width(56)
             }
             .background(TableHeaderHelp(tooltips: [
                 "時刻": Field.timestamp.detail, "SSID / BSSID": "\(Field.ssid.detail) \(Field.bssid.detail)",
                 "接続チャネル": Field.channel.detail, "RSSI": Field.rssi.detail, "送信リンク": Field.tx.detail,
-                "使用率": Field.busy.detail, "ゲートウェイ RTT": Field.rtt.detail, "スキャン": Field.scan.detail
+                "使用率": Field.busy.detail, "GW RTT": Field.rtt.detail,
+                "WAN RTT": Field.wanRTT.detail, "DNS": Field.dnsRTT.detail, "スキャン": Field.scan.detail
             ]).allowsHitTesting(false))
-            Text("約5秒ごとに測定。5分間の集計からはスキャン中の測定を除外します。履歴は起動中の直近4,320件です。リンク速度は端末とAPの間の値です。")
+            Text("約5秒ごとに GW・WAN(\(WiFiProbe.wanTarget))・DNS(\(WiFiProbe.dnsTarget)) を並列測定。5分間集計からはスキャン中の測定を除外します。履歴は起動中の直近4,320件、/tmp ログは容量上限付きで自動ローテートします。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        .padding(8)
+    }
+
+    private var diagnosticsTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    TextField("実験メモ（例: 親機を棚の上へ移動 / 子機再配置）", text: $model.markerText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            model.addMarker(model.markerText)
+                            model.markerText = ""
+                        }
+                    Button("メモを記録") {
+                        model.addMarker(model.markerText)
+                        model.markerText = ""
+                    }
+                    .disabled(model.markerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Divider().frame(height: 18)
+                    Button {
+                        Task { await model.runNetworkQualityTest() }
+                    } label: {
+                        Label("速度・RPM 測定", systemImage: "speedometer")
+                    }
+                    .disabled(model.runningQualityTest)
+                    .help("macOS標準の networkQuality を実行し、実効速度と負荷時の応答性（RPM）を測定します。")
+                    if model.runningQualityTest {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                HStack(spacing: 8) {
+                    TextField("場所（例: リビング / 書斎 / 寝室）", text: $model.snapshotLocation)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 210)
+                    TextField("補足メモ（任意）", text: $model.snapshotNote)
+                        .textFieldStyle(.roundedBorder)
+                    Button("現在地をスナップショット") {
+                        model.captureSnapshot(location: model.snapshotLocation, note: model.snapshotNote)
+                        model.snapshotNote = ""
+                    }
+                    .disabled(model.snapshotLocation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Spacer(minLength: 8)
+                    Text("一時ログ: \(TmpLogStore.directoryURL.path)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    Button("開く") {
+                        NSWorkspace.shared.open(TmpLogStore.directoryURL)
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("イベント履歴（ローミング・チャネル変更・メモ） · \(model.events.count) 件")
+                        .font(.subheadline.bold())
+                    Table(Array(model.events.reversed())) {
+                        TableColumn("時刻") { row in
+                            Text(row.date, format: .dateTime.hour().minute().second()).monospacedDigit()
+                        }.width(72)
+                        TableColumn("種別") { row in
+                            Text(row.kindLabel)
+                                .foregroundStyle(["disconnect", "roam", "band_change"].contains(row.kind) ? Color.orange : Color.primary)
+                        }.width(82)
+                        TableColumn("内容") { row in
+                            Text(row.summary).textSelection(.enabled)
+                        }.width(min: 150, ideal: 210)
+                        TableColumn("詳細") { row in
+                            Text(row.detail ?? "—").foregroundStyle(.secondary).textSelection(.enabled)
+                        }.width(min: 120, ideal: 170)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("速度・応答性テスト（networkQuality） · \(model.qualityTests.count) 件")
+                        .font(.subheadline.bold())
+                    Table(Array(model.qualityTests.reversed())) {
+                        TableColumn("時刻") { row in
+                            Text(row.date, format: .dateTime.hour().minute().second()).monospacedDigit()
+                        }.width(68)
+                        TableColumn("DL") { row in
+                            Text(row.dlMbps.map { String(format: "%.1f Mbps", $0) } ?? "—").monospacedDigit()
+                        }.width(84)
+                        TableColumn("UL") { row in
+                            Text(row.ulMbps.map { String(format: "%.1f Mbps", $0) } ?? "—").monospacedDigit()
+                        }.width(84)
+                        TableColumn("RPM") { row in
+                            Text(row.responsivenessRPM.map(String.init) ?? "—").monospacedDigit()
+                        }.width(54)
+                        TableColumn("状態 / チャネル") { row in
+                            Text(row.error ?? row.channel ?? "—")
+                                .foregroundStyle(row.error != nil ? Color.orange : Color.secondary)
+                                .textSelection(.enabled)
+                        }.width(min: 110, ideal: 160)
+                    }
+                }
+            }
+            .frame(minHeight: 160)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("地点スナップショット比較 · \(model.snapshots.count) 件")
+                    .font(.subheadline.bold())
+                Table(Array(model.snapshots.reversed())) {
+                    TableColumn("時刻") { row in
+                        Text(row.date, format: .dateTime.hour().minute().second()).monospacedDigit()
+                    }.width(68)
+                    TableColumn("場所") { row in
+                        Text(row.location).fontWeight(.semibold).textSelection(.enabled)
+                    }.width(min: 80, ideal: 100)
+                    TableColumn("BSSID / チャネル") { row in
+                        Text([row.bssid, row.channel].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                    }.width(min: 140, ideal: 190)
+                    TableColumn("RSSI / SNR") { row in
+                        Text("\(row.rssi.map { "\($0)" } ?? "—") / \(row.snr.map { "\($0)" } ?? "—")")
+                            .monospacedDigit()
+                    }.width(84)
+                    TableColumn("Tx / Rx") { row in
+                        let tx = row.txRate.map { String(format: "%.0f", $0) } ?? "—"
+                        let rx = row.rxRate.map { String(format: "%.0f", $0) } ?? "—"
+                        Text("\(tx) / \(rx) Mbps").monospacedDigit()
+                    }.width(105)
+                    TableColumn("使用率") { row in
+                        Text(percent(row.ccaBusy)).monospacedDigit()
+                    }.width(52)
+                    TableColumn("GW / WAN / DNS") { row in
+                        let gw = row.gatewayRTT.map { String(format: "%.0f", $0) } ?? "—"
+                        let wan = row.wanRTT.map { String(format: "%.0f", $0) } ?? "—"
+                        let dns = row.dnsRTT.map { String(format: "%.0f", $0) } ?? "—"
+                        Text("\(gw) / \(wan) / \(dns) ms").monospacedDigit()
+                    }.width(120)
+                    TableColumn("5分 GW p95") { row in
+                        Text("\(row.gatewayLoss5m) · \(row.gatewayP95_5m)").monospacedDigit()
+                    }.width(min: 110, ideal: 140)
+                    TableColumn("メモ") { row in
+                        Text(row.note ?? "—").foregroundStyle(.secondary).textSelection(.enabled)
+                    }.width(min: 80, ideal: 120)
+                }
+            }
+            .frame(minHeight: 140)
         }
         .padding(8)
     }
