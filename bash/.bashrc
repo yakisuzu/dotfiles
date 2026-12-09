@@ -42,26 +42,26 @@ function MACRC(){
   # TODO tmuxで重複するが、順番がかわるので宣言しなおし
 
   # homebrew
-  eval "$(/opt/homebrew/bin/brew shellenv)"
-  export BREW_PREFIX="$HOMEBREW_PREFIX"
-  export PATH="$BREW_PREFIX/sbin:$PATH"
-
-  # bash@3.2 completion
-  if [[ "$IS_INTERACTIVE" == "true" ]]; then
-    [[ -r "$BREW_PREFIX/etc/profile.d/bash_completion.sh" ]] && . "$BREW_PREFIX/etc/profile.d/bash_completion.sh"
+  if [[ -x /opt/homebrew/bin/brew ]]; then
+    eval "$(/opt/homebrew/bin/brew shellenv)"
+    export BREW_PREFIX="$HOMEBREW_PREFIX"
+    export PATH="$BREW_PREFIX/sbin:$PATH"
   fi
 
-  # git completion
-  if [[ "$IS_INTERACTIVE" == "true" ]]; then
+  # bash@3.2 / git completion
+  if [[ -n "$BREW_PREFIX" && "$IS_INTERACTIVE" == "true" ]]; then
+    [[ -r "$BREW_PREFIX/etc/profile.d/bash_completion.sh" ]] && . "$BREW_PREFIX/etc/profile.d/bash_completion.sh"
     [[ -r "$BREW_PREFIX/opt/git/etc/bash_completion.d/git-completion.bash" ]] && . "$BREW_PREFIX/opt/git/etc/bash_completion.d/git-completion.bash"
   fi
   #[[ -r "$BREW_PREFIX/opt/git/etc/bash_completion.d/git-prompt.bash" ]] && . "$BREW_PREFIX/opt/git/etc/bash_completion.d/git-prompt.bash"
 
   # gcloud
-  export GCLOUD_HOME="$BREW_PREFIX/Caskroom/google-cloud-sdk/latest/google-cloud-sdk"
-  [ -e "$GCLOUD_HOME/path.bash.inc" ] && . "$GCLOUD_HOME/path.bash.inc"
-  if [[ "$IS_INTERACTIVE" == "true" ]]; then
-    [ -e "$GCLOUD_HOME/completion.bash.inc" ] && . "$GCLOUD_HOME/completion.bash.inc"
+  if [[ -n "$BREW_PREFIX" ]]; then
+    export GCLOUD_HOME="$BREW_PREFIX/Caskroom/google-cloud-sdk/latest/google-cloud-sdk"
+    [[ -f "$GCLOUD_HOME/path.bash.inc" && -r "$GCLOUD_HOME/path.bash.inc" ]] && . "$GCLOUD_HOME/path.bash.inc"
+    if [[ "$IS_INTERACTIVE" == "true" && -f "$GCLOUD_HOME/completion.bash.inc" && -r "$GCLOUD_HOME/completion.bash.inc" ]]; then
+      . "$GCLOUD_HOME/completion.bash.inc"
+    fi
   fi
 
   # kubenetes
@@ -88,30 +88,35 @@ function MACRC(){
   export MISE_IDIOMATIC_VERSION_FILE_ENABLE_TOOLS="node,python,java,ruby"
   # 非interactiveは prompt hook が動かないため shims を PATH に追加
   # (shims は環境変数を設定しないため、JAVA_HOME 等は .bashrc_local で固定)
+  local mise_shims="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims"
   if [[ "$IS_INTERACTIVE" == "true" ]]; then
-    eval "$(mise activate bash)"
-  else
-    export PATH="${MISE_DATA_DIR:-$HOME/.local/share/mise}/shims:$PATH"
+    if command -v mise >/dev/null 2>&1; then
+      eval "$(mise activate bash)"
+    fi
+  elif [[ -d "$mise_shims" ]] || command -v mise >/dev/null 2>&1; then
+    export PATH="$mise_shims:$PATH"
   fi
 
   # direnv (prompt hook のため interactive のみ)
-  if [[ "$IS_INTERACTIVE" == "true" ]]; then
+  if [[ "$IS_INTERACTIVE" == "true" ]] && command -v direnv >/dev/null 2>&1; then
     eval "$(direnv hook bash)"
   fi
 
   # coursier
   export "PATH=$HOME/Library/Application Support/Coursier/bin:$PATH"
 
-  # GNU
-  export PATH="$BREW_PREFIX/opt/grep/libexec/gnubin:$PATH"
-  export PATH="$BREW_PREFIX/opt/gnu-sed/libexec/gnubin:$PATH"
-  export PATH="$BREW_PREFIX/opt/findutils/libexec/gnubin:$PATH"
-  export PATH="$BREW_PREFIX/opt/coreutils/libexec/gnubin:$PATH"
+  if [[ -n "$BREW_PREFIX" ]]; then
+    # GNU
+    export PATH="$BREW_PREFIX/opt/grep/libexec/gnubin:$PATH"
+    export PATH="$BREW_PREFIX/opt/gnu-sed/libexec/gnubin:$PATH"
+    export PATH="$BREW_PREFIX/opt/findutils/libexec/gnubin:$PATH"
+    export PATH="$BREW_PREFIX/opt/coreutils/libexec/gnubin:$PATH"
 
-  # openssl
-  export PATH="$BREW_PREFIX/opt/openssl@1.1/bin:$PATH"
-  export LDFLAGS="-L$BREW_PREFIX/opt/openssl@1.1/lib"
-  export CPPFLAGS="-I$BREW_PREFIX/opt/openssl@1.1/include"
+    # openssl
+    export PATH="$BREW_PREFIX/opt/openssl@1.1/bin:$PATH"
+    export LDFLAGS="-L$BREW_PREFIX/opt/openssl@1.1/lib"
+    export CPPFLAGS="-I$BREW_PREFIX/opt/openssl@1.1/include"
+  fi
 }
 
 #########################
@@ -173,15 +178,24 @@ esac
 # .bashrc は子シェルでも読まれるため、agent が居ない対話シェルでのみ起動する
 case "$OS_NAME" in
   "MSYS_NT" | "MINGW_NT" )
-    if [[ "$IS_INTERACTIVE" == "true" && -z "$SSH_AUTH_SOCK" ]]; then
-      eval `ssh-agent` > /dev/null
-      ssh-add.exe ~/.ssh/id_rsa 2> /dev/null
+    if [[ "$IS_INTERACTIVE" == "true" && -z "$SSH_AUTH_SOCK" ]] &&
+      command -v ssh-agent >/dev/null 2>&1; then
+      if ssh_agent_env=$(ssh-agent); then
+        eval "$ssh_agent_env" >/dev/null
+        if [[ -f "$HOME/.ssh/id_rsa" && -r "$HOME/.ssh/id_rsa" ]] &&
+          command -v ssh-add.exe >/dev/null 2>&1; then
+          ssh-add.exe "$HOME/.ssh/id_rsa" 2>/dev/null
+        fi
+      fi
+      unset ssh_agent_env
     fi
     ;;
 esac
 
 
-[ -e ~/.bashrc_local ] && . ~/.bashrc_local
+if [[ -f "$HOME/.bashrc_local" && -r "$HOME/.bashrc_local" ]]; then
+  . "$HOME/.bashrc_local"
+fi
 
 # TTS (Claude Code / Codex / AGY 音声報告: ~/.bashrc_local や実行時環境変数で未設定のもののみ既定値を補完)
 export CLAUDE_SAY_ENABLED="${CLAUDE_SAY_ENABLED:-false}"
@@ -198,5 +212,7 @@ export VOICEVOX_SPEAKER="${VOICEVOX_SPEAKER:-}"
 # export PATH=$PATH:$SYSTEMDRIVE/opscode/chefdk/embedded/bin
 
 
-# Added by LocalStack installer
-source $HOME/.localstack/localstack_setup.sh
+# LocalStack
+if [[ -f "$HOME/.localstack/localstack_setup.sh" && -r "$HOME/.localstack/localstack_setup.sh" ]]; then
+  . "$HOME/.localstack/localstack_setup.sh"
+fi
