@@ -1,8 +1,23 @@
 #!/bin/bash
 
+# 環境判定 (IS_INTERACTIVE / OS_NAME) は .bashrc の先頭で毎回行う。
+# Claude Code の Bash tool は .bash_profile を読まず .bashrc のみ読むため、
+# .bash_profile に置くと未定義 (OS_NAME) や親シェルからの継承値 (IS_INTERACTIVE) になる
+if [[ "$-" == *i* ]]; then
+  export IS_INTERACTIVE=true
+else
+  export IS_INTERACTIVE=false
+fi
+# Mac は組み込み変数で判定 (起動高速化のため uname | sed を避ける)
+case "$OSTYPE" in
+  darwin* ) OS_NAME=Darwin ;;
+  * ) OS_NAME=$(uname -s | sed 's/[\.0-9-]//g') ;;
+esac
+
 if [[ "$IS_INTERACTIVE" == "true" ]]; then
   echo ------------
   echo read .bashrc
+  echo OS_NAME=$OS_NAME `uname -m`
   echo ------------
 fi
 
@@ -152,6 +167,17 @@ alias vi='vim -u NONE'
 case "$OS_NAME" in
   "Darwin" ) MACRC && unset MACRC ;;
   "MSYS_NT" | "MINGW_NT" ) WINRC && unset WINRC ;;
+esac
+
+# Windows (Git Bash): ssh-agent 起動。旧 .bash_profile (ログインシェル) から移動。
+# .bashrc は子シェルでも読まれるため、agent が居ない対話シェルでのみ起動する
+case "$OS_NAME" in
+  "MSYS_NT" | "MINGW_NT" )
+    if [[ "$IS_INTERACTIVE" == "true" && -z "$SSH_AUTH_SOCK" ]]; then
+      eval `ssh-agent` > /dev/null
+      ssh-add.exe ~/.ssh/id_rsa 2> /dev/null
+    fi
+    ;;
 esac
 
 
