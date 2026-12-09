@@ -21,7 +21,7 @@ model: sonnet
 - `model: <alias>` — 任意。起動する session のモデル (`sonnet` / `opus` / `fable` 等のエイリアスか正式名)。直後の 1 トークンを値として消費する。省略時は `task:` 指定なら `launch-spec` の `model`、無ければ `sonnet`。ユーザーが「opus で」のように明示したときだけ変える。
 - プロンプト本体 — `task:` / `dir:` / `model:` として認識した部分を除いた残り全文 (前後どちらにあってもよい) をそのままプロンプトとして扱う。`prompt:` のようなキーワードは不要。
 
-name は受け付けない。window / session の名前は常に Steps 1 でプロンプトの内容から自動生成する。
+name は受け付けない。window と session の名前は作業内容から決める。
 
 プロンプトから委譲すべきタスクの内容が全く読み取れないとき (`task:` も無く、`$ARGUMENTS` が空、または意味を成さない文字列しかないとき) だけ、作業を進めず AskUserQuestion もしくは聞き返しで確認する。
 
@@ -29,10 +29,10 @@ name は受け付けない。window / session の名前は常に Steps 1 でプ�
 
 1. **プロンプトを確定し、name を生成する**
    - `task:` があれば `claude-task show <id>` で JSON を読む。status が `done` / `dropped` なら起動せず報告して止める。`running` で session が生きている (`claude-task ls` の返事待ち/実行中に出ている) なら二重起動になるため止めて報告する。
-   - `task:` 指定時: `claude-task launch-spec <id>` の `prompt` をそのままプロンプトにする (先頭の `[T-<n>]` と、作業 (work) なら起動後に EnterWorktree で worktree を切る指示、それ以外の種別なら worktree を切らない指示が埋め込み済み)。`model` は種別の既定 (作業・依頼・スケジュール=sonnet / 分析=fable / epic=opus) で、後段の `SPEC_MODEL` として使う (`model:` の明示が優先)。残り全文があれば `prompt` の末尾に改行 2 つを挟んで追記する。
+   - `task:` 指定時は `claude-task launch-spec <id>` の `session_name` を `NAME` に、`prompt` をプロンプトに使う。worktree の作成指示は `prompt` に含まれる。`model` は `SPEC_MODEL` として使い、明示された `model:` を優先する。残り全文があれば `prompt` の末尾に改行 2 つを挟んで追記する。
    - `task:` 無し: `dir:` を取り除いた残り全文をプロンプトとする。
    - プロンプトの内容が全く特定できない場合のみ、ここで止めてユーザーに確認する。
-   - プロンプトの内容を要約した 2〜4 単語程度の kebab-case 名を自分で生成する (英数字・ハイフンのみ、日本語の要旨はローマ字化や英訳で短く)。例: 「issue #123 の事前リファクタ (Foo を Bar に分離) をやって」→ `refactor-foo-bar` のような名前にする。
+   - `task:` がなければ作業内容を短い作業名にする。例は「Foo と Bar の分離」。個人名、アカウント名、タスク番号は名前に入れない。短い作業名を作れないときは `claude-task session-name ""` の出力を使う。
 
 2. **tmux 内で実行されているか確認する**
    ```bash
@@ -44,7 +44,7 @@ name は受け付けない。window / session の名前は常に Steps 1 でプ�
    ```bash
    tmux list-windows -a -F '#{window_name}' | grep -Fx "$NAME" && echo "WINDOW_NAME_EXISTS"
    ```
-   自動生成した名前が既存 window と被っていても、確認せず `-2`/`-3` のように連番を付けて重複を避け、そのまま続行する (ユーザーが明示的に選んだ名前ではないため)。Claude Code 自体も同名 session が居れば起動時に別名へ自動リネームするため、**session としての衝突は起きない**。
+   既存 window と同名の場合は `claude-task session-name ""` から `work-` を除いた UTC のミリ秒付き日時を末尾に足す。その名前も使われていれば、末尾に `-2`、`-3` と足して空いている名前を使う。
 
 4. **作業ディレクトリを決める**
    - `task:` 指定時は `launch-spec` の `dir` (本体 repo のルート) を使う。**worktree を先に切って dir に渡さない** (新しい dir ごとに信頼確認ダイアログが出て止まるため。worktree は子 session が起動後に自分で切る)。
@@ -76,7 +76,7 @@ name は受け付けない。window / session の名前は常に Steps 1 でプ�
    ```bash
    sleep 3
    for f in ~/.claude/sessions/*.json; do
-     jq -r 'select(.name=="'"$NAME"'") | [.name,.sessionId,.pid,.status] | @tsv' "$f" 2>/dev/null
+     jq -r --arg name "$NAME" 'select(.name==$name) | [.name,.sessionId,.pid,.status] | @tsv' "$f" 2>/dev/null
    done
    ```
    `task:` 指定時は `claude-task show <id> | jq '{status,session_name}'` が `running` になっていることも確認する。

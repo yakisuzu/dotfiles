@@ -249,13 +249,6 @@ struct MonitorView: View {
                 .popover(isPresented: $model.showingGuide, arrowEdge: .bottom) { fieldGuide }
             }
         }
-        .task(id: model.paused) {
-            guard !model.paused else { return }
-            async let nearby: () = model.monitorNearby()
-            async let link: () = model.monitorLink()
-            async let radio: () = model.monitorRadio()
-            _ = await (nearby, link, radio)
-        }
     }
 
     private var overview: some View {
@@ -769,13 +762,65 @@ struct MonitorView: View {
     }
 }
 
+@MainActor
+private final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
+    let model = Monitor()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        model.startMonitoring()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+}
+
+private struct MonitorMenu: View {
+    @ObservedObject var model: Monitor
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(model.paused ? "一時停止中" : "監視中")
+        if let link = model.latest?.link, link.channel != nil {
+            Text(link.ssid ?? "接続中 · 名前未取得")
+            if let rssi = link.rssi {
+                Text("RSSI \(rssi) dBm")
+            }
+        } else {
+            Text(model.latest == nil ? "測定待ち" : "Wi-Fi 接続情報なし")
+        }
+
+        Divider()
+        Button("モニターを開く") {
+            openWindow(id: "monitor")
+            if #available(macOS 14, *) { NSApp.activate() }
+            else { NSApp.activate(ignoringOtherApps: true) }
+        }
+        Button(model.paused ? "監視を再開" : "監視を一時停止") {
+            model.paused.toggle()
+        }
+        Button("今すぐスキャン") {
+            Task { await model.scan() }
+        }
+        .disabled(model.scanning)
+        Divider()
+        LaunchAtLoginToggle()
+        Divider()
+        Button("Wi-Fi Monitor を終了") { NSApp.terminate(nil) }
+            .keyboardShortcut("q")
+    }
+}
+
 @main
 struct WiFiMonitorApp: App {
-    @StateObject private var model = Monitor()
+    @NSApplicationDelegateAdaptor(MonitorAppDelegate.self) private var appDelegate
 
     var body: some Scene {
+        MenuBarExtra("Wi-Fi Monitor", systemImage: "waveform.path.ecg") {
+            MonitorMenu(model: appDelegate.model)
+        }
         Window("Wi-Fi Monitor", id: "monitor") {
-            MonitorView(model: model)
+            MonitorView(model: appDelegate.model)
         }
         .defaultSize(width: 1120, height: 660)
     }

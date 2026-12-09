@@ -58,7 +58,7 @@
 
 ## 8. worktree ルール: ルートで起動し、子が自分で切る
 
-- **決定**: タスク起動時の dir は常に本体 repo のルート (信頼済み dir)。worktree は子 session が起動直後に `EnterWorktree (name: task-<n>)` で自分で切る。この指示と起動 dir は `claude-task launch-spec` が決定的に生成し、hadou / delegate は組み立てない。
+- タスクは本体 repo のルートで起動する。起動時の session 名は `claude-task launch-spec` が作業名から決める。子 session は作業内容を表す短い候補を `claude-task worktree-name` に渡し、返された名前で `EnterWorktree` を実行する。候補を作れない場合や同名が使われている場合は UTC のミリ秒付き日時を使う。
 - **理由**: 先に worktree を切って新 dir で起動すると、dir ごとに信頼確認ダイアログが出て起動が止まる。また子 session が CLAUDE.md の Worktree Rule に従って `/wt` で確認を求めると止まるため、指示文で確認不要と明示する。
 - **掃除処理との両立**: `init-session.sh` は未変更の `worktree-*` を自動削除するため、並列起動では「EnterWorktree した直後の、まだ未変更の worktree」を別 session の SessionStart が消しうる。生きている session (registry の pid が生存) の cwd が中にある worktree は削除対象から外す。registry の cwd は EnterWorktree 後の worktree パスに追従する。
 - **repo ルートの解決**: 通常 repo / worktree は git-common-dir (`<repo>/.git`) の親。submodule は common dir の `core.worktree` から本体側のチェックアウト位置を引く (toplevel を使うと submodule 内 worktree で worktree 自身を返す)。

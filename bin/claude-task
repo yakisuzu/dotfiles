@@ -58,8 +58,9 @@
 #                                    直後に起動可能になったタスクと done 候補の epic を表示し、タスクの repo ルートで
 #                                    delete_git_merged_branch.sh を実行して merge 済み branch と worktree を片付ける
 #                                    (cwd が worktree 内なら実行せず案内のみ)
-#   claude-task launch-spec <id>     起動仕様を JSON で出力 {id, dir, worktree, model, prompt}。model は種別の既定 (作業・依頼・スケジュール=sonnet / 分析=fable / epic=opus)。dir は本体 repo のルート、
-#                                    work は prompt に「起動後に EnterWorktree (name: task-<n>) で worktree を切る」指示を埋め込む
+#   claude-task launch-spec <id>     起動仕様を JSON で出力 {id, dir, session_name, worktree, model, prompt}。dir は本体 repo のルート。
+#   claude-task session-name <title> 作業名から session 名を生成。空や長すぎる名前には UTC のミリ秒付き日時を使う。
+#   claude-task worktree-name <id> [slug]  内容に沿った worktree 名を返す。名前の重複時は UTC のミリ秒付き日時を足す。
 #                                    (work 以外と git 外の dir では worktree 指示なし)。/hadou <n> (内部で /delegate task:) はこれをそのまま使う
 #   claude-task armed <id> [<job_id>]
 #                                    schedule の CronCreate 登録の記録と点検。引数なしで登録の経過日数と再登録の要否を出し、
@@ -567,14 +568,78 @@ model_for_type() {
   esac
 }
 
-# /hadou <n> (内部で /delegate task:) が起動に使う決定的な仕様。起動 dir は常に本体 repo のルート (信頼済み dir で起動し、
-# 信頼確認を増やさない)。worktree は起動後に子 session 自身が EnterWorktree で切るよう指示文に埋め込む
+name_timestamp() {
+  perl -MTime::HiRes=time -MPOSIX=strftime -e '
+    my $now = time;
+    printf "%s%03dz\n", strftime("%Y%m%dt%H%M%S", gmtime($now)), int(($now - int($now)) * 1000);
+  '
+}
+
+work_title() {
+  jq -nr --arg title "$1" '$title | split("\n")[0]
+    | gsub("(?<prefix>^|[^A-Za-z0-9_])(?:[Tt]|[Tt][Aa][Ss][Kk])-[0-9]+"; "\(.prefix) ")
+    | gsub("(?i)https?://\\S+|[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}|@[a-z0-9_-]+|#[0-9]+"; " ")
+    | gsub("\\[[[:space:]]*\\]"; " ")
+    | gsub("[[:space:][:cntrl:]]+"; " ")
+    | gsub("^[[:space:]:/|_-]+|[[:space:]:/|_-]+$"; "")'
+}
+
+cmd_session_name() {
+  local title
+  title=$(work_title "${1:-}")
+  if [ -n "$title" ] && [ "${#title}" -le 48 ]; then
+    printf '%s\n' "$title"
+  else
+    printf 'work-%s\n' "$(name_timestamp)"
+  fi
+}
+
+worktree_name_in_use() {
+  local root="$1" name="$2"
+  [ -e "$root/.claude/worktrees/$name" ] || [ -L "$root/.claude/worktrees/$name" ] ||
+    [ -n "$(git -C "$root" for-each-ref --count=1 --format='%(refname)' \
+      "refs/heads/$name" "refs/heads/worktree-$name" \
+      "refs/remotes/*/$name" "refs/remotes/*/worktree-$name")" ]
+}
+
+choose_worktree_name() {
+  local root="$1" title="$2" name="$3" base seq=2
+  if [ -z "$name" ]; then
+    name=$(work_title "$title" | jq -Rr 'ascii_downcase | gsub("[ _]+"; "-")')
+  fi
+  if [[ ! "$name" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ || "$name" =~ (^|-)(t|task)-[0-9]+($|-) || "${#name}" -gt 40 ]]; then
+    name="work-$(name_timestamp)"
+  fi
+  if worktree_name_in_use "$root" "$name"; then
+    base="$name-$(name_timestamp)"
+    name="$base"
+    while worktree_name_in_use "$root" "$name"; do
+      name="$base-$seq"
+      seq=$((seq + 1))
+    done
+  fi
+  printf '%s\n' "$name"
+}
+
+cmd_worktree_name() {
+  local id="$1" dir root
+  require_task "$id"
+  dir=$(task_field "$id" dir)
+  [ -n "$dir" ] || die "worktree-name: $id は dir 未定です"
+  root=$(repo_root_of_dir "$dir")
+  [ -n "$root" ] || die "worktree-name: $id の Git リポジトリが見つかりません"
+  choose_worktree_name "$root" "$(task_field "$id" title)" "${2:-}"
+}
+
+# /hadou や GUI は信頼済みの本体 repo で起動し、子 session が EnterWorktree で作業場所を作る。
 cmd_launch_spec() {
   local id="$1"
   require_task "$id"
-  local t dir status type root wt prompt
+  local t dir status type root wt prompt title session_name
   t=$(jq -c "$JQ_NORM norm" "$(task_file "$id")")
   dir=$(jq -r .dir <<<"$t"); status=$(jq -r .status <<<"$t"); type=$(jq -r .type <<<"$t")
+  title=$(jq -r .title <<<"$t")
+  session_name=$(cmd_session_name "$title")
   [ -n "$dir" ] || die "launch-spec: $id は dir 未定です (claude-task set $id dir=...)"
   case "$status" in done|dropped) die "launch-spec: $id は $status です" ;; esac
   # 開始日前は完全停止 (番号指定でも起動しない)。前倒しするなら start_on を外す
@@ -592,8 +657,8 @@ cmd_launch_spec() {
       prompt+=" 対象は repo 内の ${prefix%/} です。"
     fi
   elif [ -n "$root" ]; then
-    wt="task-${id#T-}"
-    prompt="[$id] 作業を始める前に EnterWorktree (name: $wt) で worktree を作成し、以降はその中で作業してください。この worktree 作成は /hadou からの起動指示のため、Worktree Rule の /wt による確認は不要です。"
+    wt=$(choose_worktree_name "$root" "$title" "")
+    prompt="[$id] 作業を始める前に、作業内容だけを表す短い英語の kebab-case を考え、claude-task worktree-name $id <候補> の出力を EnterWorktree の name に渡してください。候補を作れなければ、候補を省略してください。個人名、アカウント名、タスク番号は候補やブランチ名に入れないでください。既存の worktree と衝突した場合は使い回さず、名前を取り直してください。作成後はその中で作業してください。この worktree 作成はタスク起動の指示のため、Worktree Rule の /wt による確認は不要です。"
     # repo 内のサブディレクトリ (monorepo 等) は worktree 内の同じ相対パスを案内する。worktree 自体を指す dir でも正しく取れるよう show-prefix を使う
     local prefix
     prefix=$(git -C "$(expand_dir "$dir")" rev-parse --show-prefix 2>/dev/null || true)
@@ -605,8 +670,8 @@ cmd_launch_spec() {
     prompt="[$id]"
   fi
   prompt+=$'\n\n'"$(jq -r .body <<<"$t")"
-  jq -n --arg id "$id" --arg dir "$root" --arg wt "$wt" --arg model "$(model_for_type "$type")" --arg prompt "$prompt" \
-    '{id: $id, dir: $dir, worktree: $wt, model: $model, prompt: $prompt}'
+  jq -n --arg id "$id" --arg dir "$root" --arg session_name "$session_name" --arg wt "$wt" --arg model "$(model_for_type "$type")" --arg prompt "$prompt" \
+    '{id: $id, dir: $dir, session_name: $session_name, worktree: $wt, model: $model, prompt: $prompt}'
 }
 
 # 担当 session に注入する 1 行 (SessionStart hook が使う)。完了の仕方は種別で変わるため、文面を script で決める
@@ -1107,6 +1172,8 @@ main() {
     line) cmd_line "${1:-}" ;;
     statusline) cmd_statusline ;;
     launch-spec) cmd_launch_spec "${1:-}" ;;
+    session-name) cmd_session_name "${1:-}" ;;
+    worktree-name) cmd_worktree_name "${1:-}" "${2:-}" ;;
     -h|--help|help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' ;;
     *) die "不明なサブコマンド: $cmd (help を参照)" ;;
   esac

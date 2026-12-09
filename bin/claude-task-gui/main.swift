@@ -62,19 +62,19 @@ struct Snapshot: Decodable {
 // MARK: - session registry (~/.claude/sessions/<pid>.json、非公式フォーマット)
 
 struct RegSession {
-    var pid: Int32
+    var cwd: String
     var tmux: String?   // "<session>:<@window>.<%pane>"
     var alive: Bool
 }
 
 func readRegistry() -> [String: RegSession] {
-    let dir = NSHomeDirectory() + "/.claude/sessions"
+    let dir = claudeConfig.appendingPathComponent("sessions").path
     var out: [String: RegSession] = [:]
     for f in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where f.hasSuffix(".json") {
         guard let data = FileManager.default.contents(atPath: dir + "/" + f),
               let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let sid = j["sessionId"] as? String, let pid = j["pid"] as? Int else { continue }
-        out[sid] = RegSession(pid: Int32(pid), tmux: j["tmux"] as? String, alive: kill(Int32(pid), 0) == 0)
+        out[sid] = RegSession(cwd: j["cwd"] as? String ?? "", tmux: j["tmux"] as? String, alive: kill(Int32(pid), 0) == 0)
     }
     return out
 }
@@ -150,6 +150,24 @@ func focusTmux(_ target: String) -> String {
 
 func shq(_ x: String) -> String { "'" + x.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
+private func sessionName(_ preferred: String) -> String {
+    let windows = Set(tmux(["list-windows", "-a", "-F", "#{window_name}"]).out.split(separator: "\n").map(String.init))
+    if !preferred.isEmpty, !windows.contains(preferred) { return preferred }
+
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyyMMdd't'HHmmssSSS'z'"
+    let base = (preferred.isEmpty ? "work" : preferred) + "-" + formatter.string(from: Date())
+    var name = base
+    var index = 2
+    while windows.contains(name) {
+        name = "\(base)-\(index)"
+        index += 1
+    }
+    return name
+}
+
 /// 未起動のタスクを、最後に操作した tmux client の session に新しい window として起動し (/delegate の task: 指定と同じ組み立て)、その window へ移る。
 func launchTask(_ id: String) -> String {
     let r = run(taskBin, ["launch-spec", id])
@@ -164,7 +182,7 @@ func launchTask(_ id: String) -> String {
         if f.count == 2, (Int(f[0]) ?? 0) >= (best?.0 ?? -1) { best = (Int(f[0]) ?? 0, f[1]) }
     }
     guard let session = best?.1 else { return "tmux client が無い (tmux に attach した端末が必要)" }
-    let name = "task-" + id.replacingOccurrences(of: "T-", with: "")
+    let name = sessionName(j["session_name"] as? String ?? "")
     let model = (j["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "sonnet"  // 種別の既定は launch-spec が決める
     let cmd = "claude --name \(shq(name)) --model \(shq(model)) \(shq(prompt))"
     let w = tmux(["new-window", "-d", "-P", "-F", "#{session_name}:#{window_id}.#{pane_id}", "-t", "=" + session + ":",
@@ -196,7 +214,9 @@ func launchSession(_ instruction: String) -> String {
         if f.count == 2, (Int(f[0]) ?? 0) >= (best?.0 ?? -1) { best = (Int(f[0]) ?? 0, f[1]) }
     }
     guard let session = best?.1 else { return "tmux client が無い (tmux に attach した端末が必要)" }
-    let name = "s-" + String(Int(Date().timeIntervalSince1970) % 100000)
+    let proposed = run(taskBin, ["session-name", instruction])
+    let name = sessionName(proposed.ok ? proposed.out.trimmingCharacters(in: .whitespacesAndNewlines) : "")
+    let sessionID = UUID().uuidString.lowercased()
     let prompt = """
     次の指示を、この session で実行してください。作業ディレクトリは複数 repo の親なので、対象の repo は指示から判断して移動・参照する (決まらないときだけ聞き返す)。
 
@@ -205,12 +225,13 @@ func launchSession(_ instruction: String) -> String {
 
     進め方は指示の内容で決める。確認は挟まず、合意が要る場面だけ聞き返す。
     - 単発で済む (調査・質問への回答・軽い修正・タスクの移動や drop など): そのまま実行して終える。タスクにしない
-    - 追跡する価値がある (PR まで続く作業、日をまたぐ、後で見返す): この session 自体をタスクにする。`claude-task adopt \(name) <title>` で取り込み (title は日本語 10-30 字の名詞句。issue / PR 番号・repo 名は入れない)、`claude-task set T-<n> type=<work|analysis> dir=<repo の本体パス (~ 始まり)> priority=<1-4> customer=<名前|全体> body=<自己完結した依頼文>` で整える。work なら取り込み後に EnterWorktree (name: task-<n>) で worktree を切る。完了は種別ごとの手順 (work: PR 作成時に `claude-task set T-<n> prs=<owner/repo#N>`、analysis: `claude-task done T-<n> <結論>`)
+    - 追跡する価値がある (PR まで続く作業、日をまたぐ、後で見返す): この session 自体をタスクにする。`claude-task adopt \(sessionID) <title>` で取り込み (title は日本語 10-30 字の名詞句。issue / PR 番号・repo 名は入れない)、`claude-task set T-<n> type=<work|analysis> dir=<repo の本体パス (~ 始まり)> priority=<1-4> customer=<名前|全体> body=<自己完結した依頼文>` で整える。work なら作業内容だけを表す短い英語の kebab-case を考え、`claude-task worktree-name T-<n> <候補>` の出力を EnterWorktree の name に渡す。候補を作れないときは省略する。完了は種別ごとの手順 (work: PR 作成時に `claude-task set T-<n> prs=<owner/repo#N>`、analysis: `claude-task done T-<n> <結論>`)
     - 複数の独立した作業に割れる: この session を epic として取り込み (type=epic、summary 必須)、子は `claude-task add --parent T-<n> --type <...> --dir <dir> --priority <1-4> --body <依頼文> -- <title>` で積む (順序があれば --blocked-by)。epic の session は振り分けと進捗の親で、自分では実装しない
+    - 自動で作るブランチ名と worktree 名は作業内容だけで決める。個人名、アカウント名、タスク番号は入れない。
     - 優先度は 1 復旧 / 2 優先 / 3 目標 / 4 その他。迷ったら 4 (格上げはユーザーが決める)
     - タスクファイルは直接編集せず、必ず claude-task 経由で読み書きする。積む前に `claude-task ls --all --json` で同じ内容の未完了タスクが無いか確認する
     """
-    let cmd = "claude --name \(shq(name)) --model sonnet \(shq(prompt))"
+    let cmd = "claude --name \(shq(name)) --session-id \(shq(sessionID)) --model sonnet \(shq(prompt))"
     let w = tmux(["new-window", "-d", "-P", "-F", "#{session_name}:#{window_id}.#{pane_id}", "-t", "=" + session + ":",
                   "-n", name, "-c", sessionDir(), cmd])
     guard w.ok else { return "tmux new-window に失敗" }
@@ -254,6 +275,10 @@ struct Row: Identifiable {
     var status = ""
     var openByDefault = false
     var prs: [String] = []   // owner/repo#N
+    var hasSession = false
+    var lastResponse: Date?
+
+    var sessionOrder: (Int, Date) { (hasSession ? 1 : 0, lastResponse ?? .distantPast) }
 }
 
 struct TaskSection: Identifiable {
@@ -353,17 +378,58 @@ func buildTaskSections(_ s: Snapshot, reg: [String: RegSession], showNoTmux: Boo
     return out.filter { !$0.rows.isEmpty }
 }
 
-/// 起動済み (生きた) session だけを、タスクの区分に関係なく 1 つの一覧に平らにする。入力待ち → 実行中 → 待機の順。
-func liveSessionList(_ sections: [TaskSection], showNoTmux: Bool) -> [TaskSection] {
-    func rank(_ l: String) -> Int { ["waiting": 0, "busy": 1, "idle": 2][l] ?? 3 }
+func sortedBySession(_ sections: [TaskSection], registry: [String: RegSession], projects: URL, flat: Bool) -> [TaskSection] {
+    func isActive(_ row: Row) -> Bool {
+        !row.sessionId.isEmpty && (registry[row.sessionId]?.alive ?? ["idle", "waiting", "busy"].contains(row.live))
+    }
+    let ids = Set(sections.flatMap(\.rows).filter(isActive).map(\.sessionId))
+    let responses = sessionResponses(ids: ids, registry: registry, projects: projects)
+    func withResponse(_ row: Row) -> Row {
+        var row = row
+        row.hasSession = isActive(row)
+        if row.hasSession { row.lastResponse = responses[row.sessionId] }
+        return row
+    }
+    if flat {
+        return liveSessionList(sections.flatMap(\.rows).map(withResponse))
+    }
+    return sections.map { section in
+        var section = section
+        var groups: [[Row]] = []
+        for row in section.rows.map(withResponse) {
+            if row.depth > 0, let root = groups.last?.first, root.kind == "epic", root.id == row.parentId {
+                groups[groups.count - 1].append(row)
+            } else {
+                groups.append([row])
+            }
+        }
+        let ordered = groups.map { group in
+            (group, group.map(\.sessionOrder).max { $0 < $1 } ?? (0, .distantPast))
+        }.sorted { $0.1 > $1.1 }
+        section.rows = ordered.flatMap { group, _ -> [Row] in
+            guard var root = group.first, group.count > 1 else { return group }
+            var children = group.dropFirst().sorted { $0.sessionOrder > $1.sessionOrder }
+            for index in children.indices {
+                children[index].isLastKid = index == children.count - 1
+            }
+            root.hasKids = true
+            root.openByDefault = root.hasSession || children[0].hasSession
+            return [root] + children
+        }
+        return section
+    }
+}
+
+/// 区分を外し、起動済み session を応答が新しい順に並べる。
+private func liveSessionList(_ candidates: [Row]) -> [TaskSection] {
     var seen = Set<String>()
     var rows: [Row] = []
-    for r in sections.flatMap({ $0.rows }) where rank(r.live) < 3 && (showNoTmux || r.tmuxTarget != nil) && seen.insert(r.sessionId).inserted {
+    for r in candidates where r.hasSession && seen.insert(r.sessionId).inserted {
         var x = r
         x.depth = 0; x.parentId = ""; x.hasKids = false; x.isLastKid = false
         rows.append(x)
     }
-    rows.sort { rank($0.live) < rank($1.live) }
+    rows.sort { $0.sessionOrder > $1.sessionOrder }
     return rows.isEmpty ? [] : [TaskSection(title: "起動済み session", rows: rows, collapsedByDefault: false)]
 }
 
@@ -397,12 +463,13 @@ final class Model: ObservableObject {
             var secs: [TaskSection] = []
             var err = ""
             if let snap = try? JSONDecoder().decode(Snapshot.self, from: Data(r.out.utf8)) {
-                secs = buildTaskSections(snap, reg: reg, showNoTmux: showNoTmux)
-                if liveOnly { secs = liveSessionList(secs, showNoTmux: showNoTmux) }
+                let grouped = buildTaskSections(snap, reg: reg, showNoTmux: showNoTmux || liveOnly)
+                secs = sortedBySession(grouped, registry: reg, projects: claudeConfig.appendingPathComponent("projects"), flat: liveOnly)
             } else {
                 err = "claude-task ls --json を読めない (\(taskBin))"
             }
             DispatchQueue.main.async {
+                guard self.showNoTmux == showNoTmux, self.liveOnly == liveOnly else { return }
                 if err.isEmpty { self.sections = secs }
                 self.error = err
             }
@@ -534,6 +601,41 @@ struct RowView: View {
     }
 }
 
+private struct TaskSearchField: NSViewRepresentable {
+    @Binding var query: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(query: $query) }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = "検索 (タイトル / session / repo / T-n / PR)"
+        field.sendsSearchStringImmediately = true
+        field.delegate = context.coordinator
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.changed(_:))
+        return field
+    }
+
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        context.coordinator.query = $query
+        if field.stringValue != query { field.stringValue = query }
+    }
+
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var query: Binding<String>
+
+        init(query: Binding<String>) { self.query = query }
+
+        func controlTextDidChange(_ notification: Notification) {
+            if let field = notification.object as? NSSearchField { changed(field) }
+        }
+
+        @objc func changed(_ field: NSSearchField) {
+            if query.wrappedValue != field.stringValue { query.wrappedValue = field.stringValue }
+        }
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: Model
 
@@ -558,7 +660,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
-                TextField("検索 (タイトル / session / repo / T-n / PR)", text: $model.query).textFieldStyle(.roundedBorder)
+                TaskSearchField(query: $model.query)
                 Button { model.ordering = true } label: { Image(systemName: "plus") }
                     .help("指示を書いて単独の session を起動する (単発で終わる / 内容次第で session 自体がタスク・epic になる)")
             }.padding(8)
@@ -593,8 +695,10 @@ struct ContentView: View {
                     .font(.caption).foregroundColor(model.error.isEmpty ? .secondary : .red).lineLimit(1)
                 Spacer()
                 Toggle("起動済み session 一覧", isOn: $model.liveOnly).toggleStyle(.checkbox).controlSize(.small)
-                    .help("タスクの区分をやめて、生きている session だけを入力待ち → 実行中 → 待機の順に並べる")
-                Toggle("tmux 外の session も表示", isOn: $model.showNoTmux).toggleStyle(.checkbox).controlSize(.small)
+                    .help("区分や tmux の有無にかかわらず、起動済み session を応答が新しい順に並べる")
+                if !model.liveOnly {
+                    Toggle("tmux 外の session も表示", isOn: $model.showNoTmux).toggleStyle(.checkbox).controlSize(.small)
+                }
                 Button("更新") { model.refresh() }.controlSize(.small)
             }.padding(.horizontal, 10).padding(.vertical, 5)
         }
@@ -627,5 +731,10 @@ struct ClaudeTaskGUI: App {
     var body: some Scene {
         WindowGroup("claude-task") { ContentView(model: model) }
             .defaultSize(width: 620, height: 760)
+        Settings {
+            Form { LaunchAtLoginToggle() }
+                .padding(20)
+                .frame(width: 340)
+        }
     }
 }

@@ -23,6 +23,7 @@
   - **Uncommitted changes exist**: Invoke `/wt` to propose a worktree switch and wait for the user's decision. Do NOT begin file modifications without the user's response.
   - **No uncommitted changes**: Proceed with work normally.
 - **Basic workflow**: Start work from main/master — `git checkout main && git pull` (or `master`) before beginning a new task.
+- **Generated names**: Use a short description of the work for session names and a short kebab-case description for branch and worktree names. Keep local `T-<n>` IDs, personal names, and account names out of generated names. Use a UTC timestamp with milliseconds when no short name fits, or append it when the name is already in use.
 
 ## CLI Tools
 

@@ -600,7 +600,16 @@ final class Monitor: NSObject, ObservableObject, @preconcurrency CLLocationManag
     @Published private(set) var scanError: String?
     @Published private(set) var scanning = false
     @Published private(set) var locationStatus: CLAuthorizationStatus = .notDetermined
-    @Published var paused = false
+    @Published var paused = false {
+        didSet {
+            if paused {
+                monitoringTask?.cancel()
+                monitoringTask = nil
+            } else {
+                startMonitoring()
+            }
+        }
+    }
     @Published var band = 0
     @Published var search = ""
     @Published var selectedTab: Tab = .nearby
@@ -625,6 +634,7 @@ final class Monitor: NSObject, ObservableObject, @preconcurrency CLLocationManag
 
     private let location = CLLocationManager()
     private let logStore = TmpLogStore()
+    private var monitoringTask: Task<Void, Never>?
     private var radio: RadioMetrics?
     private var refreshAfterPermission = false
     private var lastAutoSwitchAt: Date?
@@ -691,14 +701,24 @@ final class Monitor: NSObject, ObservableObject, @preconcurrency CLLocationManag
         }
     }
 
-    func monitorNearby() async {
+    func startMonitoring() {
+        guard !paused, monitoringTask == nil else { return }
+        monitoringTask = Task {
+            async let nearby: () = monitorNearby()
+            async let link: () = monitorLink()
+            async let radio: () = monitorRadio()
+            _ = await (nearby, link, radio)
+        }
+    }
+
+    private func monitorNearby() async {
         while !Task.isCancelled {
             if !paused { await scan() }
             try? await Task.sleep(for: .seconds(60))
         }
     }
 
-    func monitorLink() async {
+    private func monitorLink() async {
         while !Task.isCancelled {
             if !paused {
                 let duringScan = scanning
@@ -725,7 +745,7 @@ final class Monitor: NSObject, ObservableObject, @preconcurrency CLLocationManag
         }
     }
 
-    func monitorRadio() async {
+    private func monitorRadio() async {
         await WiFiProbe.watchRadio { [weak self] metrics in
             if self?.paused == false { self?.radio = metrics }
         }
