@@ -32,6 +32,7 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
 - ブロック中 (blocked_by 未完了) と優先度 4 (その他) も番号指定なら起動してよい (明示指示のため)。1 行その旨を添える
 - 開始待ち (`start_on` が未来) は `launch-spec` が拒否するため起動できない。拒否メッセージ (開始日と `claude-task set T-<n> start_on=` で外せること) をそのまま報告して飛ばす。保留中 (`hold_until` が未来) は起動できる (催促文の作成など)
 - 種別による違い (worktree を切るのは作業だけ、完了手順) は `launch-spec` と SessionStart の注入文が決める。hadou は種別で起動手順を変えない
+- 既に session が動いているタスクの番号を指定されたら、新しい session は増やさず、その session に切り替える (`claude-task launch` が `"existing":true` で移動先を返す。tmux は `claude-task focus T-<n>`、T3 は thread のリンクを示す)。ユーザーが「新しく」と明示したときだけ `--fresh`
 - 依頼中 (waiting) のタスクも起動できる (催促文の作成など)。epic は親 session として起動する
 - 起動後、その session に `SendMessage` の `notify_when_idle: true` を張る (この session が生きている間だけのベストエフォート)
 - 報告は session 名・backend・作業 dir・依頼の要旨を 1 件 1-2 行で。T3 の thread で起動した場合は、起動結果の `link` を Markdown リンク `[タイトル](t3-thread://...)` として添える (押すと thread に移動できる。`tmux select-window` では行けない)。最後に Step 6 の一覧を貼る

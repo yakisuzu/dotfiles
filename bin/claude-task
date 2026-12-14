@@ -83,6 +83,7 @@
 #                                    --task を渡すと tmux は CLAUDE_TASK_ID を渡し、t3 はプロンプトにタスク行を足して t3_thread_id を記録する。
 #                                    外部コマンドは CLAUDE_TASK_TMUX_BIN / CLAUDE_TASK_T3_BIN で差し替えられる (テスト用)
 #   claude-task launch <id> [--backend tmux|t3] [--fresh]
+#                                    既に移動先がある (session が生きている / T3 の thread がある) なら起動せず、その移動先に "existing":true を付けて返す。
 #                                    紐付いた session が終了済みで transcript が残っていれば、tmux では claude --resume で再開する
 #                                    (出力に "resumed":true。プロンプトは渡さない)。--fresh で常に新規。T3 は session id で再開できないので新規
 #                                    launch-spec の dir / session_name / model / prompt で spawn する。出力は spawn の JSON に "id" を足したもの
@@ -1044,6 +1045,15 @@ cmd_launch() {
   sdir=$(jq -r .dir <<<"$spec"); sname=$(jq -r .session_name <<<"$spec")
   smodel=$(jq -r .model <<<"$spec"); sprompt=$(jq -r .prompt <<<"$spec")
   [ -d "$sdir" ] || die "launch: dir が存在しません: $sdir"
+  # 既に移動先がある (session が生きている / T3 の thread がある) タスクは二重に起動せず、その移動先を返す (--fresh で新規)
+  if [ -z "$fresh" ]; then
+    local loc
+    loc=$(cmd_locate "$id" | jq -c 'first // empty')
+    if [ -n "$loc" ]; then
+      jq -c --arg id "$id" --arg name "$sname" '. + {id: $id, name: $name, existing: true}' <<<"$loc"
+      return 0
+    fi
+  fi
   # 紐付いた session が終了済みで transcript が残っていれば、tmux では新規起動せず再開する (--fresh で新規)
   if [ -z "$fresh" ]; then
     local psid

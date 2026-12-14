@@ -41,6 +41,7 @@ name は受け付けない。session の名前は作業内容から決める。
      ```bash
      claude-task launch T-<n> [--backend <b>]
      ```
+     既に session が動いているタスク (出力に `"existing":true`) は二重に起動されない。新しい session は増えないので、「起動済み」と報告し、tmux なら `claude-task focus T-<n>` でその window に切り替え、T3 なら `link` を Markdown リンクで示す。
      紐付いた session が終了済みで再開できる場合、tmux では新規起動せず再開される (出力に `"resumed":true`。プロンプトは渡らないので、その旨を報告する)。ユーザーが「新しく」と明示したときだけ `--fresh` を付ける。
    - **`task:` 指定で、プロンプトの追記か `model:` の明示がある** — `launch` は追記・モデル上書きを受け付けないため、`launch-spec` の値を使って `spawn --task` で起動する。
      ```bash
