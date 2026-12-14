@@ -32,15 +32,28 @@
 #                                      hold_until 保留期限。その日まで保留 (「保留中」。依頼の催促をしない)。当日から「保留期限到来 (要判断)」として先頭に出す
 #                                                 (リマインダー。催促する・done にする・hold_until= で延ばすのいずれかを人が決める)
 #                                    タスクを追加し ID を出力。--waiting-on ありなら waiting、dir 指定ありなら queued、無しなら inbox
-#   claude-task ls [--all] [--json|--table|--slack]
+#   claude-task ls [--all] [--json|--slack|--board [--expand]|--board-json] [--all-sessions]
 #                                    状態別に一覧 (返事待ち/実行中/要確認/依頼中/起動可能/ブロック中/inbox/タスク外 session)
-#                                    --table は Markdown 表 (タスク / 優先度 / 種別 / session / 概要 / 状態)。/hadou・/bankai の実行後表示用
+#                                    --board-json は GUI・--board が描く一覧のビューモデル (区分・並び・状態ラベル・補足・起動可否を CLI が組み立てる):
+#                                    {today, structure: [{title, collapsed, rows}], sessions: [row]}。structure は「構造全体」(区分 → epic と子)、
+#                                    sessions は生きた session を最後の応答が新しい順に平らに並べたもの。row は {key, task, title, sub, priority, kind,
+#                                    live, status, state, depth, parent, has_kids, last_kid, open, launchable, session_id, last_response (ISO 8601。無ければ ""),
+#                                    locator, prs}。--all-sessions は移動先 (locator) の無い session も含める (既定は locator のある session だけ。
+#                                    ただし構造全体のタスクの行は絞らない)
+#                                    --board は同じモデルの Markdown (/hadou・/bankai の実行後表示用。T3 Code の thread にそのまま貼る)。
+#                                    見出しは「起動済み session」「構造全体」。既定で畳む区分は件数だけ出し、--expand で全部展開する
+#                                    --board では locator が T3 Code の行はタイトルが thread へのリンク (t3-thread://。T3 は Markdown のリンクだけが移動に使える)、
+#                                    tmux の行は末尾に `tmux` の印、起動できる行は `/hadou <n>` を添える
+#                                    --json の各タスクと untracked / finished の各 session には locator (移動先。移動できなければ null) が付く:
+#                                    {"backend":"tmux","target"} | {"backend":"t3","thread_id","link","web_link"}。タスクは locate の先頭と同じ。
+#                                    タスク外の session は registry の tmux、T3 Code の session はプロセスの T3CODE_THREAD_ID から引く。
+#                                    session_alive / session_cwd (紐付いた session の生死と cwd) も付く
 #                                    --slack は Slack 報告用 mrkdwn (優先度 (epic の子は epic の優先度) ごとの見出し + epic (無ければ概要) ごとの段落「お客さん名: 概要」。
 #                                    優先度 4 (その他) は「4 その他 N件」に畳む。番号・session・状態は出さず、段落内のタスクは依存順に並べる。日付ゲート中のタスクは末尾の「保留」の段に日付付きで分ける)
 #   claude-task tree [<epic>]        epic の子を依存順の木で表示 (省略時は未完了の全 epic)
-#   claude-task show <id>            タスクの JSON を表示 (閉じたタスクは closed/ の最小限の記録)
+#   claude-task show <id>            タスクの JSON を表示 (閉じたタスクは closed/ の最小限の記録)。t3_thread_id は T3 Code の thread id (ls --json は t3_link も出す)
 #   claude-task set <id> key=value.. 変更可能キー: title type parent dir priority customer summary body blocked_by prs result cron
-#                                    waiting_on start_on hold_until plan_topic status
+#                                    waiting_on start_on hold_until plan_topic t3_thread_id status
 #                                    (body は起動時の最初のプロンプト。変更すると log に記録する)
 #                                    (blocked_by/prs はカンマ区切り。inbox に dir を入れると queued になる。waiting_on を入れると waiting になる)
 #                                    (start_on / hold_until は YYYY-MM-DD。空にすると外れる。変更は log に残す)
@@ -59,6 +72,32 @@
 #                                    delete_git_merged_branch.sh を実行して merge 済み branch と worktree を片付ける
 #                                    (cwd が worktree 内なら実行せず案内のみ)
 #   claude-task launch-spec <id>     起動仕様を JSON で出力 {id, dir, session_name, worktree, model, prompt}。dir は本体 repo のルート。
+#   claude-task spawn --name N --dir D [--model alias] [--task T-n] [--session-id UUID] [--backend tmux|t3] -- <prompt>
+#                                    session を backend (tmux window / T3 Code thread) で起動し、1 行の JSON を出す。
+#                                    {"backend":"tmux","name","target":"<session>:<@window>.<%pane>"} または
+#                                    {"backend":"t3","name","thread_id","link" (アプリ内 t3-thread://),"web_link"}。
+#                                    backend は CLAUDE_TASK_BACKENDS (カンマ区切り tmux,t3) の順に「使えるか」を見て最初に起動できたもの。
+#                                    未設定時は T3CODE_THREAD_ID があれば t3,tmux、無ければ tmux,t3。--backend 指定時はその 1 つだけ試す。
+#                                    tmux は起動中の tmux client があるときだけ使える (起動先は $TMUX 内ならその session、無ければ最後に操作した client の session)。
+#                                    t3 は未登録の dir なら t3 project add して 1 回だけ再試行する。--session-id は t3 では無視。
+#                                    --task を渡すと tmux は CLAUDE_TASK_ID を渡し、t3 はプロンプトにタスク行を足して t3_thread_id を記録する。
+#                                    外部コマンドは CLAUDE_TASK_TMUX_BIN / CLAUDE_TASK_T3_BIN で差し替えられる (テスト用)
+#   claude-task launch <id> [--backend tmux|t3] [--fresh]
+#                                    紐付いた session が終了済みで transcript が残っていれば、tmux では claude --resume で再開する
+#                                    (出力に "resumed":true。プロンプトは渡さない)。--fresh で常に新規。T3 は session id で再開できないので新規
+#                                    launch-spec の dir / session_name / model / prompt で spawn する。出力は spawn の JSON に "id" を足したもの
+#   claude-task id-of-thread <thread_id>
+#                                    その t3_thread_id を持つ未完了タスクの ID を出力 (無ければ終了コード 1)
+#   claude-task locate <id>          移動先の候補を JSON 配列で出力 (生きている session 側が先、同条件なら CLAUDE_TASK_BACKENDS の順。無ければ [])
+#                                    [{"backend":"tmux","target"} | {"backend":"t3","thread_id","link","web_link"}]
+#   claude-task focus <T-n | session_id> | --tmux <target>
+#                                    移動する。<T-n> は locate の先頭、<session_id> は registry の session (タスク外でよい) の移動先へ。
+#                                    --tmux は target ("<session>:<@window>.<%pane>") を直接指定する (起動直後でまだ session が紐付いていないとき用)。
+#                                    tmux: select-window / select-pane を行い、client_activity が最大の client をその session に switch-client して
+#                                    {"backend":"tmux","target","client_tty","client_pid"} を出す (端末アプリの前面化は呼び出し側)。
+#                                    window / pane が無い・client が無いときは失敗。
+#                                    t3: 何も操作せず {"backend":"t3","thread_id","link","web_link"} を出す (開くのは呼び出し側)。
+#                                    移動先が無ければ理由を出して終了コード 1
 #   claude-task session-name <title> 作業名から session 名を生成。空や長すぎる名前には UTC のミリ秒付き日時を使う。
 #   claude-task worktree-name <id> [slug]  内容に沿った worktree 名を返す。名前の重複時は UTC のミリ秒付き日時を足す。
 #                                    (work 以外と git 外の dir では worktree 指示なし)。/hadou <n> (内部で /delegate task:) はこれをそのまま使う
@@ -74,7 +113,7 @@
 #   claude-task brief <id>           担当 session に注入する 1 行 (種別ごとの完了手順と親 epic)。SessionStart hook が使う
 #   claude-task id-of-session <session_id>
 #                                    session に紐付くタスク ID を出力 (無ければ空)
-#   claude-task line <id|session_id> 1 タスクを 1 行で表示 (ls --table と同じ状態判定)。session_id に紐付くタスクが無ければ終了コード 1
+#   claude-task line <id|session_id> 1 タスクを 1 行で表示 (ls --board と同じ状態判定)。session_id に紐付くタスクが無ければ終了コード 1
 #   claude-task statusline           statusLine 用。stdin の JSON の session_id から担当タスクを 1 行で出す (タスク外は session 名)
 
 # jq フィルタ内の $var は jq 変数 (shell 展開させない) ため SC2016 は誤検知
@@ -168,7 +207,8 @@ TYPES="analysis work request epic schedule"
 # 種別追加前のタスクは type / parent / result / waiting_on を、日付ゲート追加前のタスクは start_on / hold_until を持たないため、
 # 読むときに既定値で補う (ファイルは書き換えない)
 JQ_NORM='def norm: . + {type: (.type // "work"), parent: (.parent // ""), result: (.result // ""), waiting_on: (.waiting_on // ""),
-  start_on: (.start_on // ""), hold_until: (.hold_until // ""), cron: (.cron // ""), armed: (.armed // {}), kids_done: (.kids_done // 0)};'
+  start_on: (.start_on // ""), hold_until: (.hold_until // ""), cron: (.cron // ""), armed: (.armed // {}), kids_done: (.kids_done // 0),
+  t3_thread_id: (.t3_thread_id // "")};'
 
 task_field() { jq -r "$JQ_NORM"' norm | .'"$2" "$(task_file "$1")"; }
 
@@ -217,10 +257,16 @@ closed_sessions_json() {
   done | jq -s 'from_entries'
 }
 
+# registry の session 一覧。alive は pid が生きているか (kill -0。registry に残った死んだ session を見分ける)
 live_sessions_json() {
-  local files=("$SESSIONS_DIR"/*.json)
+  local files=("$SESSIONS_DIR"/*.json) out pid dead=""
   if [ -e "${files[0]}" ]; then
-    jq -s '[.[] | select(.sessionId != null) | {sessionId, name: (.name // ""), cwd: (.cwd // ""), status: (.status // "?"), pid}]' "${files[@]}" 2>/dev/null || echo '[]'
+    out=$(jq -sc '[.[] | select(.sessionId != null) | {sessionId, name: (.name // ""), cwd: (.cwd // ""), status: (.status // "?"), pid, tmux: (.tmux // ""), entrypoint: (.entrypoint // "")}]' "${files[@]}" 2>/dev/null) || { echo '[]'; return; }
+    # pid 0 / null は kill -0 がプロセスグループに効いてしまうので数値で正のものだけ調べる
+    for pid in $(jq -r '.[] | .pid | select(type == "number" and . > 0)' <<<"$out"); do
+      kill -0 "$pid" 2>/dev/null || dead+="${dead:+,}$pid"
+    done
+    jq -c --argjson dead "[$dead]" 'map(. + {alive: ((.pid | type == "number" and . > 0) and (.pid as $p | ($dead | index($p)) == null))})' <<<"$out"
   else
     echo '[]'
   fi
@@ -290,15 +336,47 @@ repo_map_json() {
   echo "$out"
 }
 
+# 移動先 (locator) の導出。タスクは locate / ls --json (locator)、タスク外の session は ls --json / focus が同じ定義を使う。
+#   t3_links:  thread id と environment id からアプリ内リンクと web リンクを作る (environment id が無ければ空文字)
+#   locators:  タスクの移動先候補。生きている session 側が先、同条件なら $order (backend の順)。tmux は紐付いた session が生きているときだけ
+#              [{backend: tmux, target} | {backend: t3, thread_id, link, web_link}]
+#   session_locator: タスクに紐付かない session の移動先 (1 つ、無ければ null)。$threads は {pid: T3CODE_THREAD_ID}。
+#              T3 Code の session は registry の tmux があっても thread を優先する (T3 は tmux の外の pane ではないため)
+JQ_LOCATE='
+  def t3_links($tid; $e): if $tid == "" or $e == "" then {link: "", web_link: ""}
+    else {link: ("t3-thread://v2/" + $e + "/" + $tid), web_link: ("https://app.t3.codes/threads/" + $e + "/" + ($tid | @uri))} end;
+  def locators($s; $tid; $e; $order):
+    def rank($b): ($order | index($b)) // 99;
+    (($s.alive // false)) as $alive
+    | [ (if $alive and (($s.tmux // "") != "") then {backend: "tmux", target: $s.tmux, alive: true, rank: rank("tmux")} else empty end),
+        (if $tid != "" then ({backend: "t3", thread_id: $tid} + t3_links($tid; $e)
+           + {alive: ($alive and (($s.entrypoint // "") == "t3-code")), rank: rank("t3")}) else empty end) ]
+    | sort_by([(if .alive then 0 else 1 end), .rank]) | map(del(.alive, .rank));
+  def session_locator($s; $threads; $e):
+    if ($s.alive // false) | not then null
+    else (($threads[($s.pid | tostring)] // "")) as $tid
+      | if $s.entrypoint == "t3-code" and $tid != "" then {backend: "t3", thread_id: $tid} + t3_links($tid; $e)
+        elif ($s.tmux // "") != "" then {backend: "tmux", target: $s.tmux}
+        else null end
+    end;
+'
+
 # 全タスクに live / blocked / repo / group を付けた配列と、タスク外 session を返す
 #   {tasks: [...], untracked: [...]}
 # 引数に dir を渡すと repo 名はその dir だけ求める (git をタスク・session の dir ごとに呼ぶのが遅いため。line / statusline 用)
 enriched_json() {
-  local only_dir="${1:-}" tasks live gmap rmap cmap
+  local only_dir="${1:-}" tasks live gmap rmap cmap order threads='{}'
   tasks=$(all_tasks_json)
   cmap=$(closed_sessions_json)
   live=$(live_sessions_json)
   gmap=$(group_map_json)
+  # backend の順が不正でも一覧は出す (locator の並びが既定になるだけ)
+  order=$(backend_order 2>/dev/null | jq -Rsc 'split("\n") | map(select(. != ""))') || order='["tmux","t3"]'
+  # タスク外 session の T3 thread は環境変数からしか引けない。ps を呼ぶので ls --json のときだけ求める (ENRICH_THREADS=1)
+  if [ -n "${ENRICH_THREADS:-}" ]; then
+    # shellcheck disable=SC2046
+    threads=$(t3_threads_json $(jq -r '.[] | select(.alive and .entrypoint == "t3-code") | .pid' <<<"$live"))
+  fi
   if [ -n "$only_dir" ]; then
     rmap=$(jq -nc --arg d "$only_dir" --arg r "$(repo_of_dir "$only_dir")" '{($d): $r}')
   else
@@ -307,8 +385,8 @@ enriched_json() {
   # 件数が増えると引数長 (ARG_MAX) を超えるため、大きな JSON は --slurpfile (配列で包まれる) で渡す
   jq -n --slurpfile tasks_f <(printf '%s' "$tasks") --slurpfile live_f <(printf '%s' "$live") \
     --slurpfile gmap_f <(printf '%s' "$gmap") --slurpfile rmap_f <(printf '%s' "$rmap") \
-    --slurpfile cmap_f <(printf '%s' "$cmap") \
-    --arg home "$HOME" --arg self "${CLAUDE_CODE_SESSION_ID:-}" --arg today "$(today)" --arg nowe "$(date +%s)" "$JQ_NORM"'
+    --slurpfile cmap_f <(printf '%s' "$cmap") --argjson order "$order" --argjson threads "$threads" \
+    --arg t3env "$(t3_env_id)" --arg home "$HOME" --arg self "${CLAUDE_CODE_SESSION_ID:-}" --arg today "$(today)" --arg nowe "$(date +%s)" "$JQ_NORM$JQ_LOCATE"'
     $live_f[0] as $live | $gmap_f[0] as $gmap | $rmap_f[0] as $rmap | $cmap_f[0] as $cmap
     | def expand: if startswith("~/") then $home + .[1:] elif . == "~" then $home else . end;
     def group_of: (expand) as $d
@@ -349,6 +427,11 @@ enriched_json() {
             # schedule の CronCreate 登録からの経過日数 (7 日で失効。登録した session が今の session のときだけ)
             armed_days: (if $t.type == "schedule" and ($t.armed.session // "") != "" and $t.armed.session == $t.session_id and $t.armed.epoch
                          then (($nowe | tonumber) - $t.armed.epoch) / 86400 | floor else null end),
+            t3_link: (if $t.t3_thread_id != "" and $t3env != "" then "t3-thread://v2/" + $t3env + "/" + $t.t3_thread_id else "" end),
+            # 移動先 (locate の先頭と同じ。移動できなければ null)。session_alive / session_cwd は GUI の表示用
+            locator: (locators($s; $t.t3_thread_id; $t3env; $order) | first // null),
+            session_alive: ($s.alive // false),
+            session_cwd: ($s.cwd // ""),
             gate: ($t | gate_of),
             gate_note: ($t | gate_note_of)
           }
@@ -358,9 +441,9 @@ enriched_json() {
         tasks: $all,
         # タスク外 = 未完了タスクにも閉じたタスクにも紐付かない live session。閉じたタスクの session は finished に分ける
         untracked: [$live[] | select(.sessionId as $i | ($linked | index($i)) == null and (($cmap[$i] // {}).id // "") == "" and $i != $self)
-                    | . + {repo: ($rmap[.cwd] // ""), group: (.cwd | group_of)}],
+                    | . + {repo: ($rmap[.cwd] // ""), group: (.cwd | group_of), locator: session_locator(.; $threads; $t3env)}],
         finished: [$live[] | select(.sessionId as $i | ($linked | index($i)) == null and (($cmap[$i] // {}).id // "") != "" and $i != $self)
-                    | . + {task: $cmap[.sessionId].id, task_title: $cmap[.sessionId].title, parent: $cmap[.sessionId].parent, priority: $cmap[.sessionId].priority, closed_status: $cmap[.sessionId].status, repo: ($rmap[.cwd] // ""), group: (.cwd | group_of)}]
+                    | . + {task: $cmap[.sessionId].id, task_title: $cmap[.sessionId].title, parent: $cmap[.sessionId].parent, priority: $cmap[.sessionId].priority, closed_status: $cmap[.sessionId].status, repo: ($rmap[.cwd] // ""), group: (.cwd | group_of), locator: session_locator(.; $threads; $t3env)}]
       }'
 }
 
@@ -430,7 +513,7 @@ cmd_add() {
       id: $id, type: $type, parent: $parent, title: $title, status: $status, dir: $dir, priority: $priority,
       customer: $customer, summary: $summary,
       blocked_by: $blocked, waiting_on: $waiting_on, start_on: $start_on, hold_until: $hold_until, cron: $cron,
-      result: "", session_name: "", session_id: "", prs: [], plan_topic: "",
+      result: "", session_name: "", session_id: "", t3_thread_id: "", prs: [], plan_topic: "",
       body: $body, log: [{at: $now, msg: $msg}], created: $now, updated: $now
     }' >"$(task_file "$id")"
   echo "$id"
@@ -485,6 +568,8 @@ cmd_set() {
         update_task "$id" '.log += [{at: $now, msg: ("cron: " + (.cron // "") + " -> " + $v)}] | .cron = $v' --arg v "$val" ;;
       plan_topic)
         update_task "$id" '.plan_topic = $v' --arg v "$val" ;;
+      t3_thread_id)
+        update_task "$id" '.log += [{at: $now, msg: ("t3_thread_id: " + (.t3_thread_id // "") + " -> " + $v)}] | .t3_thread_id = $v' --arg v "$val" ;;
       customer|summary)
         update_task "$id" ".$key = \$v" --arg v "$val" ;;
       body)
@@ -672,6 +757,379 @@ cmd_launch_spec() {
   prompt+=$'\n\n'"$(jq -r .body <<<"$t")"
   jq -n --arg id "$id" --arg dir "$root" --arg session_name "$session_name" --arg wt "$wt" --arg model "$(model_for_type "$type")" --arg prompt "$prompt" \
     '{id: $id, dir: $dir, session_name: $session_name, worktree: $wt, model: $model, prompt: $prompt}'
+}
+
+# ---------------------------------------------------------------------------
+# 起動 backend (tmux / T3 Code)
+# ---------------------------------------------------------------------------
+# 外部コマンドは CLAUDE_TASK_TMUX_BIN / CLAUDE_TASK_T3_BIN で差し替えられる (テスト用)。
+# T3 の CLI は CLAUDE_TASK_T3_BIN → T3CODE_CLI_PATH → PATH の t3 → ~/.t3/bin/t3 の順で探す
+T3_NO_PROJECT_MSG="No T3 Code project matches"
+
+t3_bin() {
+  local c
+  if [ -n "${CLAUDE_TASK_T3_BIN:-}" ]; then
+    [ -x "$CLAUDE_TASK_T3_BIN" ] && echo "$CLAUDE_TASK_T3_BIN"
+    return 0
+  fi
+  if [ -n "${T3CODE_CLI_PATH:-}" ] && [ -x "$T3CODE_CLI_PATH" ]; then echo "$T3CODE_CLI_PATH"; return 0; fi
+  c=$(command -v t3 2>/dev/null || true)
+  if [ -n "$c" ] && [ -x "$c" ]; then echo "$c"; return 0; fi
+  [ -x "$HOME/.t3/bin/t3" ] && echo "$HOME/.t3/bin/t3"
+  return 0
+}
+
+# T3 Code の environment id (1 行の UUID)。無ければ空
+t3_env_id() {
+  local f="${T3CODE_HOME:-$HOME/.t3}/userdata/environment-id"
+  [ -f "$f" ] || return 0
+  head -n1 "$f" | tr -d '[:space:]'
+  return 0
+}
+
+# pid → T3CODE_THREAD_ID の対応 ({"<pid>": "<thread id>"}) を JSON で返す。
+# T3 Code の session のプロセス環境変数を ps eww で読む (同一ユーザーの pid のみ。ps は pid をまとめて 1 回だけ呼ぶ)。引数は pid の列
+t3_threads_json() {
+  local pids="" p
+  for p in "$@"; do pids+="${pids:+,}$p"; done
+  [ -n "$pids" ] || { echo '{}'; return 0; }
+  { ps eww -p "$pids" 2>/dev/null || true; } |
+    sed -n 's/^ *\([0-9][0-9]*\) .*T3CODE_THREAD_ID=\([^ ]*\).*/\1\t\2/p' |
+    jq -Rsc 'split("\n") | map(select(. != "") | split("\t") | {key: .[0], value: .[1]}) | from_entries'
+}
+
+# thread id から {link, web_link} を JSON で返す (environment id が無ければ空文字)
+t3_links_json() {
+  jq -nc --arg t "$1" --arg e "$(t3_env_id)" "$JQ_LOCATE"'t3_links($t; $e)'
+}
+
+# model alias → T3 の model slug (引けなければ空)
+t3_model_slug() {
+  case "$1" in
+    sonnet) echo claude-sonnet-5-5 ;;
+    opus) echo claude-opus-5-5 ;;
+    haiku) echo claude-haiku-5-5 ;;
+    fable) echo claude-fable-5-2 ;;
+  esac
+  return 0
+}
+
+# CLAUDE_TASK_BACKENDS (カンマ区切り) の順に 1 行ずつ出す。未設定時は T3 の session 内なら t3,tmux、そうでなければ tmux,t3
+backend_order() {
+  local raw b n=0 arr
+  if [ -n "${CLAUDE_TASK_BACKENDS:-}" ]; then raw="$CLAUDE_TASK_BACKENDS"
+  elif [ -n "${T3CODE_THREAD_ID:-}" ]; then raw="t3,tmux"
+  else raw="tmux,t3"; fi
+  IFS=',' read -r -a arr <<<"$raw"
+  for b in "${arr[@]}"; do
+    b="${b#"${b%%[![:space:]]*}"}"; b="${b%"${b##*[![:space:]]}"}"
+    [ -n "$b" ] || continue
+    case "$b" in
+      tmux|t3) echo "$b"; n=$((n + 1)) ;;
+      *) die "不明な backend: $b (CLAUDE_TASK_BACKENDS は tmux / t3 のカンマ区切り)" ;;
+    esac
+  done
+  [ "$n" -gt 0 ] || die "CLAUDE_TASK_BACKENDS に backend がありません: $raw"
+}
+
+# backend を試す関数の共通の結果: 成功なら SPAWN_OUT に JSON、失敗なら SPAWN_ERR に理由 (戻り値 1)
+SPAWN_OUT=""
+SPAWN_ERR=""
+# launch が再開できると判断したときだけ入る (tmux backend が claude --resume で起動する。T3 は session id で再開できないので使わない)
+RESUME_SID=""
+RESUME_CWD=""
+
+# 終了済みの session を再開できるなら、起動すべき dir を出す (無理なら戻り値 1)。
+# 条件: transcript (projects/<cwd を slug 化した名前>/<session_id>.jsonl) があり、その project に対応する dir が残っている
+resume_cwd_of() {
+  local sid="$1" f proj c
+  [ -n "$sid" ] || return 1
+  f=$(ls "$CLAUDE_DIR"/projects/*/"$sid".jsonl 2>/dev/null | head -n1 || true)
+  [ -n "$f" ] || return 1
+  proj=$(basename "$(dirname "$f")")
+  while IFS= read -r c; do
+    [ -n "$c" ] && [ -d "$c" ] || continue
+    if [ "$(printf '%s' "$c" | sed 's/[^A-Za-z0-9]/-/g')" = "$proj" ]; then echo "$c"; return 0; fi
+  done < <({ head -n 30 "$f"; tail -n 30 "$f"; } | jq -r '.cwd? // empty' 2>/dev/null | awk '!seen[$0]++')
+  return 1
+}
+
+# 引数: name dir model task session_id prompt
+spawn_tmux() {
+  local name="$1" dir="$2" model="$3" task="$4" sid="$5" prompt="$6"
+  local tb sess="" names wname base n cmd target errf
+  tb="${CLAUDE_TASK_TMUX_BIN:-tmux}"
+  command -v "$tb" >/dev/null 2>&1 || { SPAWN_ERR="tmux コマンドがありません"; return 1; }
+  # 起動先 session: $TMUX 内ならその session、そうでなければ最後に操作した client の session
+  if [ -n "${TMUX:-}" ]; then
+    sess=$("$tb" display-message -p ${TMUX_PANE:+-t "$TMUX_PANE"} '#{session_name}' 2>/dev/null) || sess=""
+  fi
+  if [ -z "$sess" ]; then
+    sess=$("$tb" list-clients -F "#{client_activity}"$'\t'"#{session_name}" 2>/dev/null | sort -t$'\t' -k1,1nr | sed -n 1p | cut -f2-) || sess=""
+  fi
+  [ -n "$sess" ] || { SPAWN_ERR="tmux の client がありません (\$TMUX 未設定で tmux list-clients が空)"; return 1; }
+
+  # window 名が既存と衝突したら UTC 日時を足し、それも衝突したら -2, -3 ...
+  names=$("$tb" list-windows -a -F '#{window_name}' 2>/dev/null || true)
+  wname="$name"
+  if grep -qxF -e "$wname" <<<"$names"; then
+    base="$name-$(name_timestamp)"
+    wname="$base"; n=2
+    while grep -qxF -e "$wname" <<<"$names"; do
+      wname="$base-$n"; n=$((n + 1))
+    done
+  fi
+
+  # printf %q で 1 回だけエスケープした 1 本のコマンド文字列を tmux (= default-shell -c) に渡す
+  if [ -n "$RESUME_SID" ]; then
+    # 終了済みの session を再開する (プロンプトは渡さない。会話の続きはユーザーが打つ)。transcript のある project の dir で起動する
+    cmd="claude --resume $(printf '%q' "$RESUME_SID")"
+    dir="$RESUME_CWD"
+  else
+    cmd="claude --name $(printf '%q' "$name") --model $(printf '%q' "$model")"
+    [ -z "$sid" ] || cmd+=" --session-id $(printf '%q' "$sid")"
+    cmd+=" $(printf '%q' "$prompt")"
+  fi
+  local envargs=()
+  [ -z "$task" ] || envargs=(-e "CLAUDE_TASK_ID=$task")
+
+  errf=$(mktemp)
+  if target=$("$tb" new-window -d -P -F '#{session_name}:#{window_id}.#{pane_id}' -t "=$sess:" -n "$wname" -c "$dir" \
+      ${envargs[@]+"${envargs[@]}"} "$cmd" 2>"$errf"); then
+    rm -f "$errf"
+    SPAWN_OUT=$(jq -nc --arg name "$name" --arg target "$target" --arg r "$RESUME_SID" \
+      '{backend: "tmux", name: $name, target: $target} + (if $r != "" then {resumed: true, session_id: $r} else {} end)')
+    return 0
+  fi
+  SPAWN_ERR="tmux new-window が失敗: $(tr '\n' ' ' <"$errf")"
+  rm -f "$errf"
+  return 1
+}
+
+# SessionStart hook が thread id の記録より先に走った場合の保険。hook が紐付けていなければ、
+# registry から該当 thread の session (環境変数 T3CODE_THREAD_ID が一致) を探して紐付ける。見つからなければ何もしない
+# 引数: task thread_id 起動前の session_id
+t3_link_backup() {
+  local task="$1" tid="$2" before="$3" i=0 cur sid pid name
+  while [ "$i" -lt 20 ]; do
+    cur=$(jq -r '.session_id // ""' "$(task_file "$task")" 2>/dev/null || true)
+    [ "$cur" = "$before" ] || return 0
+    while IFS=$'\t' read -r sid pid name; do
+      [ -n "$pid" ] || continue
+      if ps eww -p "$pid" 2>/dev/null | grep -qF -e "T3CODE_THREAD_ID=$tid"; then
+        cmd_link "$task" "$sid" "$name"
+        rmdir "$LOCK_DIR" 2>/dev/null || true
+        return 0
+      fi
+    done < <(live_sessions_json | jq -r '.[] | select(.entrypoint == "t3-code") | [.sessionId, (.pid | tostring), .name] | @tsv')
+    sleep 0.5
+    i=$((i + 1))
+  done
+  return 0
+}
+
+# 引数: name dir model task session_id prompt。成功したら task があれば t3_thread_id を記録する
+spawn_t3() {
+  local name="$1" dir="$2" model="$3" task="$4" sid="$5" prompt="$6"
+  local bin slug p out errf rc=0 tid retried=""
+  local before=""
+  [ -z "$task" ] || before=$(jq -r '.session_id // ""' "$(task_file "$task")" 2>/dev/null || true)
+  bin=$(t3_bin)
+  [ -n "$bin" ] || { SPAWN_ERR="t3 コマンドが実行できません"; return 1; }
+  [ -z "$sid" ] || echo "claude-task: 注意: t3 では --session-id を指定できないため無視します" >&2
+  p="$prompt"
+  [ -z "$task" ] || p+=$'\n\n'"担当タスク: $task (完了手順は claude-task brief $task)"
+  slug=$(t3_model_slug "$model")
+  local args=(thread start "$dir" "$p" --title "$name")
+  [ -z "$slug" ] || args+=(--provider claudeAgent --model "$slug")
+  args+=(--json)
+
+  errf=$(mktemp)
+  while :; do
+    rc=0
+    out=$("$bin" "${args[@]}" 2>"$errf") || rc=$?
+    if [ "$rc" -ne 0 ] && [ -z "$retried" ] && { grep -qF -e "$T3_NO_PROJECT_MSG" "$errf" || grep -qF -e "$T3_NO_PROJECT_MSG" <<<"$out"; }; then
+      # 未登録の dir は project add してから 1 回だけ再試行する
+      retried=1
+      if ! "$bin" project add "$dir" >"$errf.add" 2>&1; then
+        SPAWN_ERR="t3 project add が失敗: $(tr '\n' ' ' <"$errf.add")"
+        rm -f "$errf" "$errf.add"
+        return 1
+      fi
+      rm -f "$errf.add"
+      continue
+    fi
+    break
+  done
+  if [ "$rc" -ne 0 ]; then
+    SPAWN_ERR="t3 thread start が失敗 (exit $rc): $(tr '\n' ' ' <"$errf")"
+    rm -f "$errf"
+    return 1
+  fi
+  rm -f "$errf"
+  tid=$(jq -r '.threadId // empty' <<<"$out" 2>/dev/null || true)
+  [ -n "$tid" ] || { SPAWN_ERR="t3 thread start の出力に threadId がありません: $out"; return 1; }
+
+  if [ -n "$task" ]; then
+    lock
+    update_task "$task" '.t3_thread_id = $t | .log += [{at: $now, msg: ("t3 thread start " + $t)}]' --arg t "$tid"
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+    t3_link_backup "$task" "$tid" "$before"
+  fi
+  SPAWN_OUT=$(jq -nc --arg name "$name" --arg tid "$tid" --argjson l "$(t3_links_json "$tid")" \
+    '{backend: "t3", name: $name, thread_id: $tid, link: $l.link, web_link: $l.web_link}')
+  return 0
+}
+
+# backend を順に試し、最初に起動できたものの JSON を SPAWN_OUT に入れる。全滅なら理由を並べて die
+# 引数: only_backend(空なら CLAUDE_TASK_BACKENDS の順) name dir model task session_id prompt
+spawn_core() {
+  local only="$1"; shift
+  local b order reasons=""
+  if [ -n "$only" ]; then
+    order="$only"
+  else
+    order=$(backend_order)
+  fi
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    if "spawn_$b" "$@"; then return 0; fi
+    echo "claude-task: $b は使えません: $SPAWN_ERR" >&2
+    reasons+="${reasons:+ / }$b: $SPAWN_ERR"
+  done <<<"$order"
+  die "起動できる backend がありません ($reasons)"
+}
+
+cmd_spawn() {
+  local name="" dir="" model="" task="" sid="" backend=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name) name="${2:-}"; shift 2 ;;
+      --dir) dir="${2:-}"; shift 2 ;;
+      --model) model="${2:-}"; shift 2 ;;
+      --task) task="${2:-}"; shift 2 ;;
+      --session-id) sid="${2:-}"; shift 2 ;;
+      --backend) backend="${2:-}"; shift 2 ;;
+      --) shift; break ;;
+      *) die "spawn: 不明な引数 $1" ;;
+    esac
+  done
+  local prompt="$*"
+  [ -n "$name" ] || die "spawn: --name が必要です"
+  [ -n "$dir" ] || die "spawn: --dir が必要です"
+  [ -n "$prompt" ] || die "spawn: -- の後にプロンプトが必要です"
+  dir=$(expand_dir "$dir")
+  [ -d "$dir" ] || die "spawn: dir が存在しません: $dir"
+  [ -n "$model" ] || model=sonnet
+  [ -z "$task" ] || require_task "$task"
+  case "$backend" in ""|tmux|t3) ;; *) die "spawn: --backend は tmux / t3" ;; esac
+  spawn_core "$backend" "$name" "$dir" "$model" "$task" "$sid" "$prompt"
+  echo "$SPAWN_OUT"
+}
+
+cmd_launch() {
+  local id="${1:-}" backend="" fresh=""
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --backend) backend="${2:-}"; shift 2 ;;
+      --fresh) fresh=1; shift ;;
+      *) die "launch: 不明な引数 $1" ;;
+    esac
+  done
+  [ -n "$id" ] || die "launch: タスク ID が必要です"
+  case "$backend" in ""|tmux|t3) ;; *) die "launch: --backend は tmux / t3" ;; esac
+  local spec sdir sname smodel sprompt
+  spec=$(cmd_launch_spec "$id")
+  sdir=$(jq -r .dir <<<"$spec"); sname=$(jq -r .session_name <<<"$spec")
+  smodel=$(jq -r .model <<<"$spec"); sprompt=$(jq -r .prompt <<<"$spec")
+  [ -d "$sdir" ] || die "launch: dir が存在しません: $sdir"
+  # 紐付いた session が終了済みで transcript が残っていれば、tmux では新規起動せず再開する (--fresh で新規)
+  if [ -z "$fresh" ]; then
+    local psid
+    psid=$(jq -r '.session_id // ""' "$(task_file "$id")")
+    if [ -n "$psid" ] && [ "$(live_sessions_json | jq -r --arg s "$psid" '[.[] | select(.sessionId == $s and .alive)] | length')" = 0 ]; then
+      if RESUME_CWD=$(resume_cwd_of "$psid"); then RESUME_SID="$psid"; else RESUME_CWD=""; fi
+    fi
+  fi
+  spawn_core "$backend" "$sname" "$sdir" "$smodel" "$id" "" "$sprompt"
+  jq -c --arg id "$id" '. + {id: $id}' <<<"$SPAWN_OUT"
+}
+
+cmd_id_of_thread() {
+  local tid="$1" id
+  [ -n "$tid" ] || return 1
+  id=$(all_tasks_json | jq -r --arg t "$tid" '[.[] | select((.t3_thread_id // "") == $t and .status != "done" and .status != "dropped")] | sort_by(.created) | last | .id // empty')
+  [ -n "$id" ] || return 1
+  echo "$id"
+}
+
+# 移動先の候補。生きている session 側を先に、同条件なら backend の順 (定義は JQ_LOCATE の locators)
+cmd_locate() {
+  local id="$1" t sid reg=""
+  require_task "$id"
+  t=$(jq -c "$JQ_NORM norm" "$(task_file "$id")")
+  sid=$(jq -r .session_id <<<"$t")
+  [ -z "$sid" ] || reg=$(live_sessions_json | jq -c --arg s "$sid" '[.[] | select(.sessionId == $s)] | first // empty')
+  jq -nc --argjson reg "${reg:-null}" --arg tid "$(jq -r .t3_thread_id <<<"$t")" --arg e "$(t3_env_id)" \
+    --argjson order "$(backend_order | jq -Rsc 'split("\n") | map(select(. != ""))')" \
+    "$JQ_LOCATE"'locators($reg; $tid; $e; $order)'
+}
+
+# tmux の pane を選択して、最後に操作した client をその session に切り替える。引数: target ("<session>:<@window>.<%pane>")
+# 端末アプリの前面化は呼び出し側 (GUI) の仕事なので、切り替えた client の tty と pid を JSON で返す
+focus_tmux() {
+  local target="$1" tb sess win pane clients line cname cpid
+  tb="${CLAUDE_TASK_TMUX_BIN:-tmux}"
+  command -v "$tb" >/dev/null 2>&1 || die "focus: tmux コマンドがありません"
+  sess="${target%%:*}"; win="${target#*:}"; pane="${win#*.}"; win="${win%%.*}"
+  [[ "$target" == *:*.* && -n "$sess" && "$win" == @* && "$pane" == %* ]] || die "focus: tmux の target が不正です: $target (<session>:<@window>.<%pane>)"
+  if ! { "$tb" select-window -t "$win" >/dev/null 2>&1 && "$tb" select-pane -t "$pane" >/dev/null 2>&1; }; then
+    die "focus: tmux の $win / $pane が見つかりません (session 終了済み?)"
+  fi
+  # 最後に操作した client (client_activity が最大) を対象にする
+  clients=$("$tb" list-clients -F "#{client_activity}"$'\t'"#{client_pid}"$'\t'"#{client_name}" 2>/dev/null | sort -t$'\t' -k1,1nr) || clients=""
+  line=$(sed -n 1p <<<"$clients")
+  [ -n "$line" ] || die "focus: tmux の client がありません (tmux に attach した端末が必要)"
+  cpid=$(cut -f2 <<<"$line"); cname=$(cut -f3- <<<"$line")
+  [[ "$cpid" =~ ^[0-9]+$ ]] || die "focus: tmux の client_pid を取得できません: $line"
+  "$tb" switch-client -c "$cname" -t "=$sess" >/dev/null 2>&1 || die "focus: tmux switch-client が失敗しました (client: $cname, session: $sess)"
+  jq -nc --arg target "$target" --arg tty "$cname" --argjson pid "$cpid" '{backend: "tmux", target: $target, client_tty: $tty, client_pid: $pid}'
+}
+
+# 移動する。<T-n> はタスクの locate の先頭、<session_id> は registry の session の移動先、--tmux <target> は target を直接指定する
+# (起動直後でまだ session が紐付いていないとき用)。tmux は select-window / select-pane / switch-client まで行い、
+# t3 は何も操作せずリンクを出す (開くのは呼び出し側)
+cmd_focus() {
+  local arg="${1:-}" loc="" what="" reg live threads='{}'
+  [ -n "$arg" ] || die "focus: <T-n | session_id> か --tmux <target> が必要です"
+  if [ "$arg" = "--tmux" ]; then
+    [ -n "${2:-}" ] || die "focus: --tmux には target が必要です"
+    loc=$(jq -nc --arg t "$2" '{backend: "tmux", target: $t}')
+  elif [[ "$arg" =~ ^T-[0-9]+$ ]]; then
+    what="$arg"
+    loc=$(cmd_locate "$arg" | jq -c '.[0] // empty')
+  else
+    what="session $arg"
+    live=$(live_sessions_json)
+    reg=$(jq -c --arg s "$arg" '[.[] | select(.sessionId == $s)] | first // empty' <<<"$live")
+    if [ -n "$reg" ]; then
+      if [ "$(jq -r '.entrypoint' <<<"$reg")" = "t3-code" ] && [ "$(jq -r '.alive' <<<"$reg")" = true ]; then
+        threads=$(t3_threads_json "$(jq -r '.pid' <<<"$reg")")
+      fi
+      loc=$(jq -nc --argjson reg "$reg" --argjson threads "$threads" --arg e "$(t3_env_id)" \
+        "$JQ_LOCATE"'session_locator($reg; $threads; $e) // empty')
+    fi
+  fi
+  if [ -z "$loc" ]; then
+    echo "claude-task: focus: $what の移動先がありません (session が生きていない / tmux でも T3 Code でも動いていない)" >&2
+    exit 1
+  fi
+  case "$(jq -r .backend <<<"$loc")" in
+    tmux) focus_tmux "$(jq -r .target <<<"$loc")" ;;
+    t3) jq -c '{backend, thread_id, link, web_link}' <<<"$loc" ;;
+    *) die "focus: 不明な backend: $loc" ;;
+  esac
 }
 
 # 担当 session に注入する 1 行 (SessionStart hook が使う)。完了の仕方は種別で変わるため、文面を script で決める
@@ -888,7 +1346,7 @@ def dwidth: [explode[] | if (. >= 4352 and (. <= 4447 or (. >= 11904 and . <= 42
 def pad($w): (($w - dwidth) as $n | if $n > 0 then . + (" " * $n) else . end);
 '
 
-# 表示用の状態判定 (table / slack 共通)。state は [並び順, 状態ラベル, 補足]。補足はブロック先のタイトル
+# 表示用の状態判定 (board / slack / line 共通)。state は [並び順, 状態ラベル, 補足]。補足はブロック先のタイトル
 # 日付ゲート (gate) は、session が生きている running (返事待ち / 実行中) 以外のすべてに優先する
 # (開始待ち・保留中は通常の状態より後ろ、保留期限到来は返事待ちと同じ先頭)
 JQ_STATE='
@@ -918,6 +1376,8 @@ def state($titles):
   elif .status == "inbox" then [5, "inbox (dir 未定)", ""]
   elif .status == "done" then [6, "完了", ""]
   else [7, "取り下げ", ""] end;
+# タスクに紐付かない session (タスク外・完了済み) の状態ラベル
+def session_state: if .status == "idle" or .status == "waiting" then "返事待ち" else "実行中" end;
 def where: if .repo == "" then "" elif .group != "" and .group != .repo then " [" + .group + "/" + .repo + "]" else " [" + .repo + "]" end;
 # epic は子の進捗、子は所属 epic を概要に添える
 def rel($titles): if .type == "epic" then " (子 \(.kids_done + (.kids | length) - (.kids_open | length))/\(.kids_done + (.kids | length)) 完了)"
@@ -991,22 +1451,181 @@ slack_view() {
       end'
 }
 
-# /hadou・/bankai の実行後にそのまま貼る Markdown 表 (タスク番号 / 優先度 / 種別 / session 名 / 概要 / 状態)。
-# 並びはユーザーの対応が要る順 (返事待ち → 要確認 → 実行中 → 依頼中 → 起動可能 → epic の親 session 未起動 → 保留(優先度4) → ブロック中 → inbox → 完了/取り下げ)、
-# 同じ状態内は priority → created。タスク外 session は ID "-" で末尾に出す
-table_view() {
-  jq -r "$JQ_PRIO$JQ_STATE"'
-    def cell: tostring | gsub("\\|"; "\\|") | gsub("\n"; " ");
-    (.tasks | map({key: .id, value: .title}) | from_entries) as $titles
-    | ([.tasks[] | . + {st: state($titles)}] | sort_by(.st[0], .priority, .created)) as $rows
-    | if ($rows | length) == 0 and (.untracked | length) == 0 and (.finished | length) == 0 then "(タスクなし)"
-      else
-        "| タスク | 優先度 | 種別 | session | 概要 | 状態 |",
-        "|---|---|---|---|---|---|",
-        ($rows[] | "| \(.id) | \(.priority | plabel) | \(.type | tlabel) | \(if .session_name != "" then .session_name else "-" end | cell) | \((.title + where + rel($titles)) | cell) | \(.st[1])\(if .st[2] != "" then " (" + .st[2] + ")" else "" end | cell) |"),
-        (.untracked[] | "| - | - | - | \(if .name != "" then .name else .sessionId[0:8] end | cell) | (タスク外)\(where | cell) | \(if .status == "idle" or .status == "waiting" then "返事待ち" else "実行中" end) |"),
-        (.finished[] | "| \(.task) | - | - | \(if .name != "" then .name else .sessionId[0:8] end | cell) | (完了済みの session)\(where | cell) | \(if .status == "idle" or .status == "waiting" then "返事待ち" else "実行中" end) |")
-      end'
+# session の最後の assistant 発言 (テキストを含むもの) の時刻を ISO 8601 (UTC・ミリ秒) で出す。無ければ何も出さない。
+# transcript は <projects>/<cwd の英数字以外を - にしたもの>/<session_id>.jsonl。cwd で見つからなければ projects を総当たりで探す。
+# 長い session でも重くならないよう、末尾の一定バイトだけ読む (見つからなければ 1 度だけ範囲を広げる)
+last_response_of() {
+  local sid="$1" cwd="$2" proj="$CLAUDE_DIR/projects" f="" d n ts size csize cts
+  local cache_dir="$TASKS_DIR/.cache/last-response"
+  [ -z "$cwd" ] || f="$proj/${cwd//[^A-Za-z0-9]/-}/$sid.jsonl"
+  if [ ! -f "$f" ]; then
+    f=""
+    for d in "$proj"/*/; do
+      [ -f "${d}$sid.jsonl" ] && { f="${d}$sid.jsonl"; break; }
+    done
+  fi
+  [ -n "$f" ] || return 0
+  # transcript は追記のみなので、サイズが変わっていなければ前回の結果を使う (3 秒ごとの ls --board-json を軽く保つ)
+  size=$(wc -c <"$f")
+  size=$((size))
+  if [ -f "$cache_dir/$sid" ]; then
+    IFS=$'\t' read -r csize cts <"$cache_dir/$sid" || true
+    if [ "$csize" = "$size" ]; then
+      [ -z "$cts" ] || echo "$cts"
+      return 0
+    fi
+  fi
+  ts=""
+  for n in 262144 4194304; do
+    # 先頭の欠けた行は fromjson? で落ちる。assistant 以外の行は grep で先に落として jq の負荷を減らす
+    ts=$( { tail -c "$n" "$f" | grep -a '"assistant"' || true; } | jq -Rr '
+      fromjson? | select(.message.role == "assistant" and ((.message.content | type) == "array")
+        and any(.message.content[]; .type == "text" and ((.text // "") | test("\\S"))))
+      | select(.timestamp | type == "string") | .timestamp | if test("Z$") and (test("\\.") | not) then sub("Z$"; ".000Z") else . end' | tail -n 1)
+    { [ -n "$ts" ] || [ "$size" -le "$n" ]; } && break
+  done
+  { mkdir -p "$cache_dir" && printf '%s\t%s\n' "$size" "$ts" >"$cache_dir/$sid.$$" && mv "$cache_dir/$sid.$$" "$cache_dir/$sid"; } 2>/dev/null || true
+  [ -z "$ts" ] || echo "$ts"
+}
+
+# 生きた session の最後の応答時刻 {session_id: ts}。stdin は board_model に渡すのと同じ enriched JSON、$1 は --all-sessions (1 か空)
+board_responses() {
+  local sid cwd ts
+  {
+    while IFS=$'\t' read -r sid cwd; do
+      [ -n "$sid" ] || continue
+      ts=$(last_response_of "$sid" "$cwd")
+      [ -z "$ts" ] || printf '%s\t%s\n' "$sid" "$ts"
+    done < <(jq -r --arg all "$1" '
+      [ (.tasks[] | select(.session_id != "" and .session_alive) | [.session_id, .session_cwd]),
+        ((.untracked, .finished)[] | select(.alive and ($all == "1" or .locator != null)) | [.sessionId, (.cwd // "")]) ]
+      | unique_by(.[0])[] | @tsv')
+  } | jq -Rn '[inputs | split("\t") | {key: .[0], value: .[1]}] | from_entries'
+}
+
+# 一覧のビューモデル (--board-json)。GUI と --board (Markdown) はこれを描くだけで、区分・並び・状態ラベル・補足・起動可否はここで決める。
+#   structure: 「構造全体」。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 / 保留 / スケジュール)、2 層目は epic とタスク、epic の下に子 (depth 1)。
+#     epic の子は epic の区分に入る (区分は epic 自身の priority。epic に属さないタスクは自分の priority)。日付ゲート中は保留 (session が生きている running は除く)。
+#     完了済みタスクの session は元の位置に戻す (親が未完了の epic ならその子、無ければ priority の区分、どちらも無ければ専用の区分)。
+#     区分内は「最後の応答が新しい session を持つ行」が先 (epic は子を含めた最大で並べ、子も同じ順)。session を持たない行は番号順
+#   sessions: 生きた session だけを平らに、最後の応答が新しい順に (同順位は structure の出現順)
+#   state: タスクは state の状態ラベル、タスク外・完了済みの session は返事待ち / 実行中
+# stdin は enriched_json (開いたタスクだけ)。$1 は --all-sessions (1 か空)、$2 は board_responses の出力ファイル
+board_model() {
+  jq -c --arg all "$1" --slurpfile resp "$2" "$JQ_PRIO$JQ_STATE"'
+    def inarr($a): . as $x | any($a[]; . == $x);
+    def num: (.id[2:] | tonumber? // 0);
+    def locname: if .group != "" and .group != .repo then .group + "/" + .repo else .repo end;
+    def okey: [(if .has_session then 1 else 0 end), .last_response];
+    # 降順の安定ソート (同じキーは元の順を保つ)
+    def sdesc(f): [range(0; length) as $i | {g: .[$i], k: (.[$i] | f), i: $i}] | sort_by([.k, -.i]) | reverse | map(.g);
+    ($all == "1") as $all
+    | $resp[0] as $resp
+    | .tasks as $open
+    | ($open | map({key: .id, value: .title}) | from_entries) as $titles
+    | ($open | map(select(.type == "epic") | .id)) as $epicIds
+    | (.untracked | map(select($all or .locator != null))) as $unt
+    | (.finished | map(select($all or .locator != null))) as $fin
+    | def tlive: .status == "running" and (.live | IN("idle", "waiting", "busy"));
+      def finish: . + {launchable: (.task != "" and .locator == null and (.status | IN("queued", "inbox", "running", "waiting"))),
+                       has_session: (.session_id != "" and .alive),
+                       last_response: (if .session_id != "" and .alive then ($resp[.session_id] // "") else "" end)};
+      def trow: . as $t | {
+          key: .id, task: .id, title: .title,
+          sub: ([ (if .session_name != "" then .session_name else empty end),
+                  (if .repo != "" then locname else empty end),
+                  (if .type == "epic" then "子 \(.kids_done + (.kids | length) - (.kids_open | length))/\(.kids_done + (.kids | length))" else empty end),
+                  (if .type == "schedule" then "⏰ " + .cron
+                   elif gated then "⏸ " + .gate_note
+                   elif (.blocking | length) > 0 then "⛔ " + (.blocking | map($titles[.] // .) | join("・")) + " 待ち"
+                   elif .status == "waiting" and .waiting_on != "" then "📨 " + .waiting_on + " 待ち"
+                   else empty end) ] | join(" · ")),
+          priority: .priority, kind: .type, live: (if .status == "running" then .live else "" end), status: .status,
+          state: (state($titles) | .[1]),
+          depth: (if .type != "epic" and ($t.parent | inarr($epicIds)) then 1 else 0 end), parent: .parent,
+          has_kids: ((.kids | length) > 0), last_kid: false, open: false,
+          session_id: (.session_id // ""), locator: (.locator // null), prs: (.prs // []), alive: (.session_alive // false)
+        } | finish;
+      def finrow($d): {
+          key: ("f-" + .sessionId), task: "", title: ("✔ \(.task) \(.task_title)"),
+          sub: (([.name, locname] | map(select(. != "")) | join(" · ")) + " · 完了済み (session 終了してよい)"),
+          priority: 0, kind: "session", live: .status, status: "", state: session_state, depth: $d, parent: (.parent // ""),
+          has_kids: false, last_kid: false, open: false, session_id: .sessionId, locator: (.locator // null), prs: [], alive: (.alive // false)
+        } | finish;
+      def urow: {
+          key: ("u-" + .sessionId), task: "", title: (if .name == "" then .sessionId[0:8] else .name end), sub: ([locname] | map(select(. != "")) | join("")),
+          priority: 0, kind: "session", live: .status, status: "", state: session_state, depth: 0, parent: "",
+          has_kids: false, last_kid: false, open: false, session_id: .sessionId, locator: (.locator // null), prs: [], alive: (.alive // false)
+        } | finish;
+      def kidsof($e): [$open[] | select(.parent == $e.id)] | sort_by([(if tlive then 0 elif (.blocking | length) == 0 then 1 else 2 end), .priority, num]);
+      # $byDate: 保留の段用。期限到来を先頭に、あとは日付 (開始日 / 保留期限) の早い順
+      def rows($items; $byDate):
+        $items
+        | (if $byDate then sort_by([(if .gate == "due" then 0 else 1 end), (if .gate == "start" then .start_on else .hold_until end), num])
+           else sort_by([(if (tlive or (kidsof(.) | any(tlive))) then 0 else 1 end), num]) end)
+        | map(. as $u
+            | if .type == "epic" then
+                kidsof($u) as $k
+                | (($k | map(trow)) + [$fin[] | select(.parent == $u.id and (.parent | inarr($epicIds))) | finrow(1)]) as $kr
+                | [$u | trow | .open = ($u | tlive or ($k | any(tlive)))]
+                  + (if ($kr | length) > 0 then ($kr | .[-1].last_kid = true) else [] end)
+              else [trow] end)
+        | add // [];
+      def order_section:
+        reduce .[] as $r ([]; if $r.depth > 0 and length > 0 and .[-1][0].kind == "epic" and .[-1][0].key == $r.parent
+                              then .[-1] += [$r] else . + [[$r]] end)
+        | sdesc([.[] | okey] | max)
+        | map(if length > 1 then
+                .[0] as $root | (.[1:] | sdesc(okey)) as $ch
+                | [$root + {has_kids: true, open: ($root.has_session or $ch[0].has_session)}]
+                  + ($ch | map(.last_kid = false) | .[-1].last_kid = true)
+              else . end)
+        | add // [];
+      ($open | map(select(.type != "schedule" and (.type == "epic" or (.parent | inarr($epicIds) | not))))) as $units
+    | ($fin | map(select(.parent as $p | ($epicIds | index($p)) == null))) as $finFree
+    | ([ {title: "タスク外", collapsed: false, rows: [$unt[] | urow]},
+         {title: "完了済みタスクの session (終了してよい)", collapsed: true,
+          rows: [$finFree[] | select((.priority // 0) < 1 or (.priority // 0) > 4) | finrow(0)]} ]
+       + [range(1; 5) as $p | {title: ($p | plabel), collapsed: false,
+            rows: (rows($units | map(select((gated | not) and .priority == $p)); false) + [$finFree[] | select((.priority // 0) == $p) | finrow(0)])}]
+       + [{title: "保留 (日付待ち)", collapsed: true, rows: rows($units | map(select(gated)); true)},
+          {title: "スケジュール (起動している間 実行し続ける)", collapsed: false, rows: rows($open | map(select(.type == "schedule")); false)}]
+       | map(select(.rows | length > 0))) as $secs
+    | {today: .today,
+       structure: ($secs | map(.rows |= order_section)),
+       sessions: ([$secs[].rows[] | select(.has_session and ($all or .locator != null))]
+                  | reduce .[] as $r ({seen: {}, out: []}; if .seen[$r.session_id] then . else .seen[$r.session_id] = true | .out += [$r] end) | .out
+                  | map(. + {depth: 0, parent: "", has_kids: false, last_kid: false}) | sdesc(okey))}
+    | walk(if type == "object" and has("has_session") then del(.alive, .has_session) else . end)'
+}
+
+# --board: ビューモデルの Markdown。T3 Code の thread の返信にそのまま貼る (T3 は Markdown のリンクだけが移動に使える)。
+# 行 = 状態ラベル・タスク番号・タイトル (locator が T3 ならリンク)・補足 (長ければ省く)・tmux の印・起動できる行は /hadou <n>。
+# 畳む区分は見出しに件数だけ (--expand で展開)。epic の子は入れ子の箇条書き。
+# stdin は board_model の出力、$1 は --expand (1 か空)
+board_md() {
+  jq -r --arg expand "$1" '
+    def esc: tostring | gsub("\\s*\\n\\s*"; " ") | gsub("(?<c>[\\\\\\[\\]|`<>])"; "\\" + .c);
+    def short: if length > 40 then .[0:39] + "…" else . end;
+    def link: (.title | esc) as $t
+      | if (.locator.backend // "") == "t3" and (.locator.link // "") != "" then "[" + $t + "](" + .locator.link + ")" else $t end;
+    # 補足の先頭がタイトルと同じ (session 名が作業名と同じ) なら省く
+    def subtext: .title as $t | .sub | if . == $t then "" else ltrimstr($t + " · ") end;
+    def mline: "**" + (.state | esc) + "** " + (if .task != "" then .task + " " else "" end) + link
+      + (subtext | if . != "" then " — " + (short | esc) else "" end)
+      + (if (.locator.backend // "") == "tmux" then " `tmux`" else "" end)
+      + (if .launchable then " `/hadou " + (.task | ltrimstr("T-")) + "`" else "" end);
+    "## 起動済み session",
+    (if (.sessions | length) == 0 then "(なし)" else (.sessions[] | "- " + mline) end),
+    "",
+    "## 構造全体",
+    (if (.structure | length) == 0 then "(タスクなし)"
+     else (.structure[]
+       | (.collapsed and $expand != "1") as $fold
+       | "### \(.title) · \([.rows[] | select(.depth == 0)] | length)件" + (if $fold then " (畳み)" else "" end),
+         (if $fold then empty else (.rows[] | (if .depth > 0 then "  " else "" end) + "- " + mline) end),
+         "")
+     end)'
 }
 
 # epic の依存ツリー。子 (done / dropped を含む) を、epic 内の最初の待ち先の下に字下げして並べる
@@ -1037,7 +1656,7 @@ cmd_tree() {
       end'
 }
 
-# 1 タスクを 1 行で表示 (ls --table の 1 行と同じ状態判定)。<id> は T-<n> か session_id。statusLine から使う
+# 1 タスクを 1 行で表示 (ls --board の 1 行と同じ状態判定)。<id> は T-<n> か session_id。statusLine から使う
 # session_id に紐付くタスクが無ければ何も出さず終了コード 1
 line_view() {
   jq -r --arg id "$1" "$JQ_PRIO$JQ_STATE"'
@@ -1078,21 +1697,35 @@ cmd_statusline() {
 }
 
 cmd_ls() {
-  local all="" json="" table="" slack=""
+  local all="" json="" slack="" board="" board_json="" all_sessions="" expand=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --all) all=1; shift ;;
       --json) json=1; shift ;;
-      --table) table=1; shift ;;
       --slack) slack=1; shift ;;
+      --board) board=1; shift ;;
+      --board-json) board_json=1; shift ;;
+      --all-sessions) all_sessions=1; shift ;;
+      --expand) expand=1; shift ;;
       *) die "ls: 不明な引数 $1" ;;
     esac
   done
   local e
+  [ -z "$json$board$board_json" ] || export ENRICH_THREADS=1
   e=$(enriched_json | jq --arg all "$all" '
     .tasks |= map(select($all == "1" or (.status != "done" and .status != "dropped")))')
   if [ -n "$json" ]; then echo "$e"; return; fi
-  if [ -n "$table" ]; then table_view <<<"$e"; return; fi
+  if [ -n "$board$board_json" ]; then
+    # ビューモデルは開いたタスクだけから作る (--all は無視)。最後の応答時刻は生きた session の transcript 末尾から求める
+    local resp_f
+    resp_f=$(mktemp "${TMPDIR:-/tmp}/claude-task-board.XXXXXX")
+    board_responses "$all_sessions" <<<"$e" >"$resp_f" || { rm -f "$resp_f"; die "ls: 応答時刻を求められません"; }
+    local model
+    model=$(board_model "$all_sessions" "$resp_f" <<<"$e") || { rm -f "$resp_f"; die "ls: ビューモデルを作れません"; }
+    rm -f "$resp_f"
+    if [ -n "$board_json" ]; then echo "$model"; else board_md "$expand" <<<"$model"; fi
+    return
+  fi
   if [ -n "$slack" ]; then slack_view <<<"$e"; return; fi
 
   jq -r "$JQ_PRIO$JQ_WIDTH$JQ_STATE"'
@@ -1156,7 +1789,7 @@ main() {
       if [[ "${1:-}" =~ ^T-[0-9]+$ ]] && [ ! -f "$(task_file "$1")" ] && [ -f "$(closed_file "$1")" ]; then
         jq . "$(closed_file "$1")"
       else
-        require_task "${1:-}"; jq . "$(task_file "$1")"
+        require_task "${1:-}"; jq '. + {t3_thread_id: (.t3_thread_id // "")}' "$(task_file "$1")"
       fi ;;
     set) cmd_set "${1:-}" "${@:2}" ;;
     log) cmd_log "${1:-}" "${@:2}" ;;
@@ -1172,6 +1805,11 @@ main() {
     line) cmd_line "${1:-}" ;;
     statusline) cmd_statusline ;;
     launch-spec) cmd_launch_spec "${1:-}" ;;
+    spawn) cmd_spawn "$@" ;;
+    launch) cmd_launch "$@" ;;
+    id-of-thread) cmd_id_of_thread "${1:-}" ;;
+    locate) cmd_locate "${1:-}" ;;
+    focus) cmd_focus "$@" ;;
     session-name) cmd_session_name "${1:-}" ;;
     worktree-name) cmd_worktree_name "${1:-}" "${2:-}" ;;
     -h|--help|help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' ;;

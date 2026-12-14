@@ -25,7 +25,7 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
 
 ## 起動
 
-番号ごとに `/delegate task: T-<n>` を Skill tool で呼ぶ (tmux window の起動・`claude-task launch-spec` によるプロンプトと dir の決定・session との紐付けは delegate 側が行う)。
+番号ごとに `/delegate task: T-<n>` を Skill tool で呼ぶ (backend (tmux window / T3 の thread) への起動・プロンプトと dir の決定・session との紐付けは delegate 経由で `claude-task launch` が行う。backend は環境変数 `CLAUDE_TASK_BACKENDS` の順で決まり、ユーザーが「T3 で」と明示したときだけ `backend: t3` を足す)。
 
 - モデルは delegate の既定 (`launch-spec` が種別から決める)。ユーザーがモデルを明示したときだけ `model: <alias>` を足す
 - status が `inbox` (dir 未定) のタスクは起動できない。body から dir が一意に決まれば `claude-task set T-<n> dir=<dir>` してから起動し、決まらなければ報告して飛ばす
@@ -34,7 +34,7 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
 - 種別による違い (worktree を切るのは作業だけ、完了手順) は `launch-spec` と SessionStart の注入文が決める。hadou は種別で起動手順を変えない
 - 依頼中 (waiting) のタスクも起動できる (催促文の作成など)。epic は親 session として起動する
 - 起動後、その session に `SendMessage` の `notify_when_idle: true` を張る (この session が生きている間だけのベストエフォート)
-- 報告は window 名・作業 dir・依頼の要旨を 1 件 1-2 行で。最後に Step 6 の一覧を貼る
+- 報告は session 名・backend・作業 dir・依頼の要旨を 1 件 1-2 行で。T3 の thread で起動した場合は、起動結果の `link` を Markdown リンク `[タイトル](t3-thread://...)` として添える (押すと thread に移動できる。`tmux select-window` では行けない)。最後に Step 6 の一覧を貼る
 
 ## Arguments (積む)
 
@@ -96,4 +96,4 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
    - 引数はシェルのクォートに注意 (依頼文に `"` や `$` が含まれる場合は heredoc で変数に入れてから渡す)
    - 依頼文に日付の待ちがあれば `start:` / `hold:` が無くても `--start-on` / `--hold-until` に載せる (「11/12 以降に merge」→ `--start-on 2026-11-12`、「年末まで返事を待つ」→ `--hold-until 2026-12-31`)。年が無ければ次に来るその日付にする。waiting_on や body の文章だけで日付を持たせない
 5. **報告**: 1 行で `「<title>」を積みました (T-<n>、<種別>、優先度 <n> <分類>、<repo or inbox>)` と返す (epic の子なら「epic『…』の子」を添える)。「積んで起動」でなければ、起動するなら `/hadou <n>` と添える
-6. **一覧表示**: どのモードでも最後に (起動後は取り直して) `claude-task ls --table` の出力 (Markdown 表: タスク / 優先度 / 種別 / session / 概要 / 状態) を **加工せずそのまま** 貼る。表は自分で組み立てない
+6. **一覧表示**: どのモードでも最後に (起動後は取り直して) `claude-task ls --board` の出力 (Markdown。「起動済み session」と「構造全体」の 2 つの見出し) を **加工せずそのまま** 貼る。一覧は自分で組み立てない

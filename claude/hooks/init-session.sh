@@ -25,11 +25,16 @@ if [[ -n "$SESSION_ID" ]]; then
   echo "$SESSION_ID" > "$SESSION_DIR/$PPID"
 fi
 # --- タスク紐付け (claude-task) ---
-# /delegate が tmux new-window -e CLAUDE_TASK_ID=T-x で起動した session を、そのタスクに紐付ける。
+# claude-task spawn / launch で起動した session を、そのタスクに紐付ける。
+#   tmux: tmux new-window -e CLAUDE_TASK_ID=T-x で渡される環境変数から引く
+#   T3 Code: 任意の環境変数を渡せないため、T3CODE_THREAD_ID (thread id) を t3_thread_id に持つタスクから引く
 # adopt 済みの session も resume/compact 時に担当タスクを思い出せるよう session_id から逆引きする。
 CLAUDE_TASK_BIN=$(command -v claude-task || echo "$HOME/dotfiles/bin/claude-task")
 if [[ -n "$SESSION_ID" && -x "$CLAUDE_TASK_BIN" ]]; then
   TASK_ID="${CLAUDE_TASK_ID:-}"
+  if [[ -z "$TASK_ID" && -n "${T3CODE_THREAD_ID:-}" && "$TRIGGER" != "compact" ]]; then
+    TASK_ID=$("$CLAUDE_TASK_BIN" id-of-thread "$T3CODE_THREAD_ID" 2>/dev/null) || TASK_ID=""
+  fi
   if [[ -n "$TASK_ID" && "$TRIGGER" != "compact" ]]; then
     TASK_SESSION_NAME=$(jq -r '.name // empty' "$HOME/.claude/sessions/$PPID.json" 2>/dev/null) || TASK_SESSION_NAME=""
     "$CLAUDE_TASK_BIN" link "$TASK_ID" "$SESSION_ID" "$TASK_SESSION_NAME" >/dev/null 2>&1 || TASK_ID=""

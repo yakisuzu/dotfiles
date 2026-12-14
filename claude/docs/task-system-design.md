@@ -38,7 +38,7 @@
 ## 5. 起動は番号指定だけ。小回りは hadou、全体は bankai
 
 - **決定**: 起動は `/hadou <n> [<n> ...]` の番号指定 (と、`/hadou <依頼文> 起動まで` で積んだ直後) だけ。空き枠を数えて複数を自動起動する機能は持たない。
-- **命名**: BLEACH の破道 (鬼道のうち番号で唱える攻撃の小技) と卍解 (全力の大技) に倣う。積む・番号で起動するといった小回りの操作はすべて `/hadou`、全体の把握と振り分けは `/bankai`。tmux window の起動処理は裏方の `/delegate` に置き、ユーザーの入口には出さない。
+- **命名**: BLEACH の破道 (鬼道のうち番号で唱える攻撃の小技) と卍解 (全力の大技) に倣う。積む・番号で起動するといった小回りの操作はすべて `/hadou`、全体の把握と振り分けは `/bankai`。session の起動は裏方の `/delegate` (中身は `claude-task launch` / `spawn`) に置き、ユーザーの入口には出さない。
 - **理由**: 何件起動するかはユーザーが決めればよく、「n 件起動」は `hadou n1 n2 n3` の個別指定で足りる。自動起動しないので、件数の上限 (件数の判断を LLM から外すための仕組み) も持たない。bankai から起動を外すことで、「状況を聞いたら session が立ち上がった」という予期しない副作用も無くなる。
 - **入力の判定**: 全トークンが番号 (`20` / `T-20`) なら起動、それ以外は依頼文として積む。数字で始まる依頼文 (「3件のバグを直して」) を誤って起動しないよう、判定は「全トークンが番号か」で行う。
 
@@ -50,11 +50,22 @@
 
 ## 7. session との紐付け
 
-- `/hadou <n>` は内部で `/delegate task: T-n` を呼ぶ。delegate は `claude-task launch-spec` の dir / prompt で、`tmux new-window -e CLAUDE_TASK_ID=T-n` により環境変数を渡し、SessionStart hook (`init-session.sh`) が `claude-task link` する。プロンプト文の解析に依存しない決定的な紐付け。
+- `/hadou <n>` は内部で `/delegate task: T-n` を呼び、delegate は `claude-task launch T-n` を実行する。launch は `launch-spec` の dir / session 名 / model / prompt で backend (tmux window / T3 の thread) に session を起動する。自由な依頼は `claude-task spawn` (タスクに紐付けない)。
+- **再開**: `launch` は、紐付いた session が終了済みで transcript が残っていれば、tmux では新規起動せず `claude --resume <session_id>` で再開する (transcript のある project の dir で起動し、プロンプトは渡さない。`--fresh` で新規)。T3 は session id で再開できないので新規起動になる (T3 の thread は thread を開いて発言すれば続きになる)。
+- **紐付けは backend ごと**: tmux は `tmux new-window -e CLAUDE_TASK_ID=T-n` で環境変数を渡し、SessionStart hook (`init-session.sh`) が `claude-task link` する。T3 は環境変数を渡せないため、起動時にタスクへ thread id を記録し、SessionStart hook が `T3CODE_THREAD_ID` から `claude-task id-of-thread` で逆引きして link する。どちらもプロンプト文の解析に依存しない決定的な紐付け。
+- **backend の選択 (起動)**: 環境変数 `CLAUDE_TASK_BACKENDS` (カンマ区切り、`tmux` / `t3`) の順に試し、使えない backend (tmux client が無い、T3 サーバーに届かない) は飛ばして次へ fallback する。未設定時の既定は、T3 の thread 内 (`T3CODE_THREAD_ID` あり) なら `t3,tmux`、それ以外は `tmux,t3`。`--backend` で明示もできる。
+- **移動 (locate)**: `claude-task locate <T-n>` が移動先の候補を JSON 配列で返す。生きている session を優先し、順序設定 (`CLAUDE_TASK_BACKENDS`) は同条件のときだけ使う。tmux は `target`、T3 は `link` (T3 内の返信に `[タイトル](t3-thread://...)` と書くと押して移動できる。thread は tmux の window ではないので `tmux select-window` では行けない)。`ls --json` には `t3_thread_id` / `t3_link` と、移動先を 1 つにした `locator` (タスクは locate の先頭と同じ。移動できなければ null) が付く。タスク外・完了済みの session の `locator` は、registry の tmux か、T3 Code の session ならプロセスの環境変数 `T3CODE_THREAD_ID` (`ps eww`。t3-code の session だけを対象に 1 回で引く) から求める。
+- **移動の実行 (focus)**: `claude-task focus <T-n | session_id>` (または起動直後用の `--tmux <target>`) が locator を引いて移動する。tmux は select-window / select-pane を行い、最後に操作した client をその session に切り替えて、client の tty と pid を JSON で返す。T3 は何も操作せずリンクを返す (開くのは呼び出し側)。端末アプリの前面化や URL を開く処理は GUI など呼び出し側の仕事で、tmux の組み立てと registry の読み取りは CLI に一本化した。
 - **起動モデルは種別で決める**: `launch-spec` が `model` を返す (作業・依頼・スケジュール=sonnet / 分析=fable / epic=opus)。分析は結論の質が成果物そのもので広い視点が効き、件数も少ない。epic は振り分けと進捗管理の堅実さが要る。作業は件数が多くコストを抑える。delegate と GUI はこの値を使い、`model:` の明示だけが上書きする。
 - resume/compact 時は `claude-task id-of-session` で逆引きし、担当タスクを再注入する (adopt 済み session も対象)。
 - SessionEnd では何もしない。session が消えた running タスクは `ls` の「要確認」に出し、done にするかは人が決める。
-- statusLine は `claude-task statusline` が stdin の `session_id` から担当タスクを引き、`line` (`ls --table` と同じ状態判定) の 1 行を出す。表示用に summary / next を別ファイルへ保存する案は、claude-task とずれる二重管理になるため採らない (表示はすべて既存の保存値と導出値から作る)。
+- statusLine は `claude-task statusline` が stdin の `session_id` から担当タスクを引き、`line` (`ls --board` と同じ状態判定) の 1 行を出す。表示用に summary / next を別ファイルへ保存する案は、claude-task とずれる二重管理になるため採らない (表示はすべて既存の保存値と導出値から作る)。
+
+- **設計判断 (起動 backend)**:
+  1. **タスクは分かっている locator を全部持ち、1 つに上書きしない**: tmux の session 名と T3 の thread id を別々に保存する。同じタスクが両方にありうる (引き継ぎ、fallback 後の再起動) うえ、片方が死んでも他方が残るため、後で生死を見て選べる。
+  2. **起動は環境変数の順で fallback、移動は「生きているもの優先」**: 起動は「これから作る」ので好みの順 (`CLAUDE_TASK_BACKENDS`) で決めてよい。移動は「既にあるものへ行く」ので、死んだ locator へ案内しても意味が無く、生存を先に見る。順序設定は生存状態が同条件のときの tie-break だけに使う。
+  3. **起動処理を `claude-task` に集約した理由**: 以前は skill (`/delegate` の `tmux new-window` の組み立て) と GUI (Swift) の両方に tmux の起動処理があり、window 名の衝突回避・エスケープ・model の決め方が二重実装になっていた。backend が増えると差が広がるため、組み立てを CLI に寄せ、skill と GUI は `launch` / `spawn` / `focus` を呼ぶだけにする。移動 (locator の判定と tmux の select / switch) も同じ理由で CLI に集約した。GUI が registry を読んで tmux の target を判定していたため、T3 Code の thread で動く session は「tmux 外」として隠れ、移動も起動もできなかった。
+  4. **T3 は thread id の逆引きで紐付ける**: T3 の起動では環境変数を新 session に渡せない。そのため起動時にタスクへ thread id を記録しておき、SessionStart hook が `T3CODE_THREAD_ID` で逆引きする。環境変数で渡す tmux と結果は同じ (決定的な紐付け) で、渡し方だけ違う。 hook が thread id の記録より先に走る場合に備え、起動側も記録後に registry から該当 thread の session を探して link する (保険)。
 
 ## 8. worktree ルール: ルートで起動し、子が自分で切る
 
@@ -113,15 +124,24 @@
 - **検査は 1 つだけ**: 分析の `done` は、result が 100 字を超えるのに URL も plan のファイル名 (`research-<topic>.md` 等) も含まなければ拒否する。書く場所の判断は LLM、書いたかの確認は script という分担。plan への自動追記 (topic の判断を script に持たせる)、他の種別への検査 (PR や返答が記録になる)、plan の中身の検査はしない。local のタスク管理なので完璧は狙わない。
 - **取り消せない**: 誤って done したタスクは戻せない (body と log は消える。title・依存・prs は closed に 7 日残る)。`set status=done` は拒否し、入口を `done` / `drop` に限る。
 
-## 12. 一覧 GUI (bin/claude-task-gui)
+## 12. 一覧のビューと GUI (bin/claude-task-gui)
 
-- `claude-task ls --json` を 3 秒ごとに読み直して表示するだけの SwiftUI アプリ。状態は持たない (導出する方針に揃える)。
+- **ビューは CLI が組み立てる**: 一覧は「構造全体」(区分 → epic とタスク → epic の子) と「起動済み session」(生きた session を最後の応答が新しい順に平らに) の 2 種類。区分・並び・状態ラベル・補足・起動可否・最後の応答時刻は `claude-task ls --board-json` が 1 つのモデルに組み立て、GUI と `ls --board` (Markdown) はそれを描くだけにした。以前は GUI (Swift) が `ls --json` から区分を組み立て、CLI の既定表示 (状態別)・`--table` (平らな表) も別実装だったため、同じ規則が 3 か所にあった。規則を変えるときは `claude-task` の `board_model` だけを直す。
+- **`--table` を廃止した理由**: T3 Code の thread でも GUI と同じ 2 種類を見たい (スマホから使う) が、平らな表は GUI と別の実装で並びも区分も違った。`/hadou`・`/bankai` が最後に貼る一覧は `ls --board` に置き換えた。引数なしの `ls` (ターミナル向けの状態別) と `--slack` は別の用途なので残す。
+- **T3 では Markdown のリンクだけが移動に使える**: `--board` は locator が T3 の行のタイトルを `[タイトル](t3-thread://...)` にする。HTML に描き直すとリンクがスマホで遷移できない・戻る操作が一覧に飛ぶなど不便だった。tmux の行はリンクにならず末尾に `tmux` と出し、起動できる行 (`launchable`) は `/hadou <n>` を添える。畳む区分 (完了済み session・保留) は見出しに件数だけ出し、`--expand` で展開する。
+- **最後の応答時刻は CLI が求める**: 生きた session の transcript (`projects/<cwd>/<session_id>.jsonl`) の末尾だけを読み、最後の assistant 発言の時刻を `last_response` に持たせる。transcript は追記のみなので、サイズが変わらない限り `.tasks/.cache/last-response/` の前回結果を使い、3 秒ごとの `--board-json` でも重くならない。並べ替えも CLI で行う (区分内は応答が新しい session を持つ行が先、epic は子を含めた最大で並べる)。
+- **絞り込み**: `--all-sessions` を付けないと、移動先 (locator) の無い session (Claude app 等) をタスク外・完了済み・起動済み session の一覧から外す。GUI の「移動できない session も表示」はこのオプションに当たる (起動済み session 一覧の表示中は常に付ける)。
+
+### GUI
+
+- `claude-task ls --board-json` を 3 秒ごとに読み直して描くだけの SwiftUI アプリ。状態は持たない (導出する方針に揃える)。GUI が持つのは行の描画と、ユーザーが開いた / 畳んだ状態 (epic・区分の開閉。既定は JSON の `open` / `collapsed`)・検索だけ。
 - ビルド: `bin/claude-task-gui/build.sh` (Command Line Tools の swiftc のみ。Xcode 不要)。`~/Applications/ClaudeTaskGUI.app` ができる。コードを変えたら再実行し、起動中なら終了してから開き直す。Slack 報告の形式 (優先度 4 を件数に畳む、スケジュールを出さない等) には揃えず、一覧用に全区分を出す。
 - 起動: `open ~/Applications/ClaudeTaskGUI.app` (Finder / Spotlight からも可)。自動起動は設定していない。
-- 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 (その他を含む) / 保留 / スケジュール)、2 層目は epic とタスクで、epic だけ子を開閉できる。epic・保留の振り分け規則は Slack 報告 (`ls --slack`) と同じで、epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る。
-- 下部の「起動済み session 一覧」で、区分をやめて生きた session だけを入力待ち → 実行中 → 待機の順に平らに並べる (「tmux 外の session も表示」と同じ位置のトグル。タスクの有無を問わない)。
-- 行のクリックで、生きた session の tmux pane へ移動する。session の無いタスクは ▶ で tmux に window を起動する (tmux に attach した端末が必要)。
-- `ls --json` の形を変えたら `main.swift` の Decodable も合わせる。
+- 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 (その他を含む) / 保留 / スケジュール)、2 層目は epic とタスクで、epic だけ子を開閉できる。epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る (Slack 報告 `ls --slack` と同じ振り分け)。完了済みタスクの session は元の位置 (親が未完了の epic ならその子、無ければ priority の区分) に戻す。
+- 下部の「起動済み session 一覧」は `sessions` を描く (区分をやめて生きた session だけを平らに。タスクの有無を問わない)。
+- 行のクリックは `claude-task focus <T-n | session_id>` を呼び、返った JSON で分岐する。tmux は pane の選択と client の切り替えまで CLI が行い、GUI は client を持つ端末アプリの前面化 (Terminal.app なら該当 tab) だけ、T3 Code は `web_link` を開くだけ。session の無いタスクは ▶ (`launchable` の行) で `claude-task launch` (単独の指示は `spawn`) を呼び、返った JSON が tmux なら `focus --tmux <target>`、T3 なら `web_link` を開く。backend は `CLAUDE_TASK_BACKENDS` の順で、失敗時は CLI の stderr をメッセージに出す。
+- **GUI に残る処理は、描画と端末アプリの前面化と URL を開くことだけ**。移動先の有無・backend の判定は行の `locator` (移動できなければ null)、起動できるかは `launchable` を使い、GUI は registry も tmux も transcript も直接読まない。T3 Code の session も移動できる行として出す (アイコンが tmux の terminal と区別される)。
+- `ls --board-json` の形を変えたら `main.swift` の Decodable と `ls --board` (`board_md`) も合わせる。
 
 ## 13. 未実装
 

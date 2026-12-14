@@ -13,7 +13,7 @@ assemble_bundle() {
   swift -module-cache-path "$module_cache" icon.swift "$staging/ClaudeTaskGUI.iconset"
   iconutil --convert icns --output "$bundle/Contents/Resources/ClaudeTaskGUI.icns" "$staging/ClaudeTaskGUI.iconset"
   swiftc -O -parse-as-library -swift-version 5 -module-cache-path "$module_cache" \
-    -o "$bundle/Contents/MacOS/ClaudeTaskGUI" main.swift session-responses.swift ../macos-login-startup.swift
+    -o "$bundle/Contents/MacOS/ClaudeTaskGUI" main.swift ../macos-login-startup.swift
   cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
