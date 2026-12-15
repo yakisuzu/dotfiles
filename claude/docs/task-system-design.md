@@ -2,7 +2,7 @@
 
 > このドキュメントは claude-task / `/hadou` / `/bankai` を変更する時に読む。通常セッションで読む必要はない。
 
-対象コンポーネント: `bin/claude-task` / `claude/skills/hadou` / `claude/skills/bankai` / `claude/skills/delegate` (`task:` 引数) / `claude/hooks/init-session.sh` (タスク紐付け) / `claude/settings.base.json` の `statusLine` / `claude/rules/task.md`。
+対象コンポーネント: `bin/claude-task` (入口の wrapper。実体は `bin/claude-task.mjs`) / `claude/skills/hadou` / `claude/skills/bankai` / `claude/skills/delegate` (`task:` 引数) / `claude/hooks/init-session.sh` (タスク紐付け) / `claude/settings.base.json` の `statusLine` / `claude/rules/task.md`。
 
 ## 1. 位置づけ
 
@@ -14,7 +14,7 @@
 
 - **決定**: `~/.claude/plans/.tasks/T-<n>.json` を正とし、書き込みは `claude-task` 経由に限定する。
 - **理由**: skill ごとに LLM が直接ファイルを書くと、表記ゆれ (status の値など) と同時書き込みによる破損が起きる。スキーマ・状態遷移・採番を script に固定すれば、その上の skill は自由に足せる (plan INDEX を shell で決定的に生成するのと同じ思想)。
-- **JSON を選んだ理由**: md + frontmatter は bash/awk のパースが壊れやすいため使わず、jq で読み書きできる JSON にする。人間は `claude-task show` / `ls` で読む。
+- **JSON を選んだ理由**: md + frontmatter は bash/awk のパースが壊れやすいため使わず、jq でも読める JSON にする。人間は `claude-task show` / `ls` で読む。
 - **保存場所**: `~/.claude/tasks/` は Claude Code 本体が使用中のため避け、`.active` / `.deps` と並ぶ `~/.claude/plans/.tasks/` に置く。dotfiles の git 管理外。
 - **排他**: 全書き込みを単一の mkdir ロック下で実行し、tmp + mv で置き換える。60 秒超のロックは残骸とみなして奪う。
 
@@ -24,7 +24,7 @@
 - **導出 (保存しない)**: epic の子一覧と進捗 (子の parent から)、running タスクの未完了の待ち先 (blocked_by。session が先に動いていても一覧の補足に出し、session が終了していれば「要確認」ではなく「ブロック中」に寄せる)、session 名 (registry の現在値を優先。SessionStart の link 時点では registry に name が未登録のことがあるため、保存値は fallback)、session の生死・busy/idle (`~/.claude/sessions/*.json`、非公式フォーマット)、ブロック中か (blocked_by の status)、repo 名 (dir の git-common-dir)、プロダクト group (`CLAUDE.local.md` の Plan Group mapping)。
 - **理由**: 導出できる値を保存すると実態とずれる。session-deps v3 と同じ方針。idle をそのまま「ユーザーの番」と表示するのは近似 (単に作業が終わっただけの idle もある)。
 - **title は人に伝える名前**: 日本語 10-30 字の短い名詞句で、issue 番号・repo 名は入れない (repo は表示時に導出、番号は body)。`/bankai` の報告文ではタスクを番号ではなく title で呼ぶ (番号だけではユーザーに伝わらない)。CLI は長さの目安外を警告のみ (adopt の仮 title が session 名になるため拒否しない)、title 変更は旧値を log に残す。
-- **priority は作業の分類**: 1 復旧 (アラート・脆弱性・テスト復旧) / 2 優先 (問い合わせ・レビュー) / 3 目標 (月目標・顧客約束を含む戦略的作業。表示ラベルは「3 月」と読まれないよう「目標」) / 4 その他 (今ではない)。4 は `/bankai` が起動を提案しない (着手には目標への格上げ調整が要るため)。CLI の既定は 4 (未分類を急ぎ扱いしない)。優先度変更は旧値を log に残す。
+- **priority は作業の分類**: 1 復旧 (アラート・脆弱性・テスト復旧) / 2 優先 (問い合わせ・レビュー) / 3 目標 (月目標・顧客約束を含む戦略的作業。表示ラベルは「3 月」と読まれないよう「目標」) / 4 その他 (今ではない)。4 は `/bankai` が起動を提案しない (着手には目標への格上げ調整が要るため)。CLI の既定は、epic の子なら epic の priority (子だけ 4 のままだと、進行中の epic の子が「保留」に落ちて起動候補から外れるため。子ごとに変えたいときだけ明示する)、それ以外は 4 (未分類を急ぎ扱いしない)。引き継ぐのは追加時だけで、epic の priority を後から変えても子には波及しない。優先度変更は旧値を log に残す。
 - **customer / summary は報告用** (epic の子は epic の summary / customer で段落を作る。§9): Slack 報告の相手 (チーム) にとってタスク番号・session・作業状態や細かいタスク名は意味がなく、知りたいのは「どの優先度で、どのお客さんの、どの機能を進めているか」。そのため `ls --slack` は優先度で見出しを切り (epic の子は子自身の priority ではなく epic の priority の段にまとめる。子の priority は段落内の並びにだけ使う。そうしないと子の優先度がばらける epic の見出しが複数の段に重複する)、summary (機能) ごとに「お客さん名: 概要」の段落を出す。段落内のタスクは依存 (blocked_by) が分かるように、待っているタスクを待ち先の下に字下げして並べる (段落外の待ち先は「(「…」の後)」)。タスクが 1 件だけで段落外の待ちも無い段落は見出し行だけにする。優先度 4 (その他) は段落に展開せず、優先度 3 の段の後に「4 その他 N件」の 1 行へ畳む (N は epic を子の数に関わらず 1、epic に属さないタスクを 1 タスク 1 として数えた単純カウント)。保留は優先度を問わず末尾の保留の段に出す。表示するタスクが 0 件の段・段落は見出しも出さない (inbox の dir 未定は未振り分けなので報告に出さない)。customer は特定顧客に紐づかない作業を「全体」、未確認を空 (表示「未確認」) として区別する。
 - **ID に分類を入れない理由**: 追加時点では dir 未定のことがあり、複数 repo 跨ぎや途中移動もある。分類 (group / repo) は表示時に dir から導出し、一覧の各行に `[group/repo]` として出す。
 
@@ -118,11 +118,17 @@
 - **決定**: `done` / `drop` した時点でタスクのファイルを消す。`.tasks/` 直下にあるのは未完了のタスクだけ。閉じたタスクは `.tasks/closed/<id>.json` に最小限 (title・種別・status・parent・blocked_by・prs・session・dir・閉じた日時) だけ残し、7 日で消す。
 - **closed は ID で 1 件だけ引く**: 一覧系 (`ls` / `tree`) は closed を読まない。`show` / `line` は未完了に無いときだけ `closed/<id>.json` を読み、statusline は `closed/by-session/<session_id>` (ID への索引) から引く。全件を走査する経路を作らないので、溜まっても速度に影響しない。目的は、閉じたあとも担当 session の statusline に「何のタスクだったか」を出すことと、依存・PR を後から確かめられること。7 日は session が生きている期間の目安で、古い記録は `done` のたびに消す。
 - **body・log・result は残さない**: 容量の大半で、どの表示からも参照しない。archive (全文の保管) は作らない。
-- **一覧に残さない理由**: 一覧・statusline は表示のたびに全タスクを読んで導出する。閉じたタスクを残すと件数とともに読み込みが増え続け、数百件で jq への引数渡しが OS の引数長上限を超えて一覧が落ちる。全文を archive に移しても溜まり続ける場所が変わるだけ。
+- **一覧に残さない理由**: 一覧・statusline は表示のたびに全タスクを読んで導出する。閉じたタスクを残すと件数とともに読み込みが増え続け、表示が遅くなる (bash + jq 実装の頃は、数百件で jq への引数渡しが OS の引数長上限を超えて一覧が落ちた)。全文を archive に移しても溜まり続ける場所が変わるだけ。
 - **知見は plan に置く**: context の把握は plan (と issue / PR) が主で、タスクは作業の入れ物。タスクを消して失われる知見があるなら、それは plan に書くべきものが書かれていない。分析の結論は done の前に `research-<topic>.md` か issue に書き、done にはその場所を渡す (result は出力に出るだけで保存しない)。
 - **消えても壊れないための扱い**: 存在しない `blocked_by` は完了済みとして扱う (待ち先が消えたら起動可能になる)。epic の進捗 (子 n/m 完了) は子から導出できなくなるため、子を閉じるたびに epic の `kids_done` を 1 足して分子に使う。ID は `.seq` の連番で、消しても再利用しない。
 - **検査は 1 つだけ**: 分析の `done` は、result が 100 字を超えるのに URL も plan のファイル名 (`research-<topic>.md` 等) も含まなければ拒否する。書く場所の判断は LLM、書いたかの確認は script という分担。plan への自動追記 (topic の判断を script に持たせる)、他の種別への検査 (PR や返答が記録になる)、plan の中身の検査はしない。local のタスク管理なので完璧は狙わない。
 - **取り消せない**: 誤って done したタスクは戻せない (body と log は消える。title・依存・prs は closed に 7 日残る)。`set status=done` は拒否し、入口を `done` / `drop` に限る。
+
+## 実装言語 (Node.js)
+
+- `claude-task` は Node.js の単一ファイル (`bin/claude-task.mjs`。組み込みモジュールのみ、依存パッケージなし)。`bin/claude-task` は node を探して exec するだけの wrapper (GUI や hook は PATH が最小限のことがあるため、よくある置き場からも探す)。
+- **bash + jq から移した理由**: 一覧 1 回でタスク・session ごとに jq や basename などの外部コマンドを数百回起動しており、約 2 秒かかっていた (GUI は 3 秒ごと、statusline は表示のたびに呼ぶ)。1 プロセスで読んで導出する形にして約 0.15 秒になった。残る外部コマンドは git / gh / tmux / t3 / ps だけ。
+- 移植時は bash 版を正解として、全サブコマンドの出力・終了コード・書き出すファイルを突き合わせて一致を確認した。タスクファイルの形式とロック (`.lock` ディレクトリ) は変えていない。
 
 ## 12. 一覧のビューと GUI (bin/claude-task-gui)
 

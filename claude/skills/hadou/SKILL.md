@@ -75,7 +75,7 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
    - 推測が 2 候補以上に割れる場合は **聞かずに空** にする (`/bankai` が判定する)
    - dir は `~` 始まりで渡す (ホームのフルパスをファイルに残さない)
    - 送信済みの依頼 (`--waiting-on` あり) は session を起動しないことが多いため、dir が決まらなくても空でよい
-2.5. **優先度を分類する** (必ず `--priority` を渡す。CLI の既定は 4):
+2.5. **優先度を分類する** (epic の子は `--priority` を省く。CLI が epic の優先度を引き継ぐ。`p1`〜`p4` の明示があるときだけ渡す。epic の子以外は必ず `--priority` を渡す。CLI の既定は 4):
 
    | 優先度 | 分類 | 該当する作業 |
    |---|---|---|
@@ -92,7 +92,7 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
 3. **重複確認**: `claude-task ls --all --json | jq -r '.tasks[] | select(.status != "done" and .status != "dropped") | "\(.id)\t\(.title)"'` を見て、同じ内容の未完了タスクがあれば追加せず既存 ID を報告する (内容を足したいなら `claude-task log <id> <追記>`)
 4. **追加**:
    ```bash
-   claude-task add --type <analysis|work|request|epic|schedule> [--parent T-<n>] [--dir <dir>] --priority <1-4> [--customer <名前|全体>] [--summary <概要>] [--blocked-by T-1,T-2] [--waiting-on <相手・URL>] [--start-on YYYY-MM-DD] [--hold-until YYYY-MM-DD] [--cron "M H DoM Mon DoW"] --body "<自己完結した依頼文>" -- "<title>"
+   claude-task add --type <analysis|work|request|epic|schedule> [--parent T-<n>] [--dir <dir>] [--priority <1-4>] [--customer <名前|全体>] [--summary <概要>] [--blocked-by T-1,T-2] [--waiting-on <相手・URL>] [--start-on YYYY-MM-DD] [--hold-until YYYY-MM-DD] [--cron "M H DoM Mon DoW"] --body "<自己完結した依頼文>" -- "<title>"
    ```
    - 引数はシェルのクォートに注意 (依頼文に `"` や `$` が含まれる場合は heredoc で変数に入れてから渡す)
    - 依頼文に日付の待ちがあれば `start:` / `hold:` が無くても `--start-on` / `--hold-until` に載せる (「11/12 以降に merge」→ `--start-on 2026-11-12`、「年末まで返事を待つ」→ `--hold-until 2026-12-31`)。年が無ければ次に来るその日付にする。waiting_on や body の文章だけで日付を持たせない
