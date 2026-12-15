@@ -45,6 +45,9 @@ fi
 #kubectl config use-context docker-desktop
 #kubectl config get-contexts
 
+# 秘密の値 (API キー等) は export しない。キーチェーンに置き、使うコマンドにだけ渡す (仕組みは .bashrc の secret-set / with-secret)
+# secret-wrap gemini GEMINI_API_KEY
+
 # TTS (Claude Code / Codex / AGY 音声報告)
 # export CLAUDE_SAY_ENABLED=false
 # export CODEX_SAY_ENABLED=false

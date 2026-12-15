@@ -193,6 +193,45 @@ case "$OS_NAME" in
 esac
 
 
+# 秘密の値 (API キー等) は export せず、macOS のキーチェーンに置いて、使うコマンドにだけ渡す。
+# export すると全てのシェルと子プロセス (AI agent の session を含む) の環境に常駐し、env 一発で漏れるため。
+#   登録・更新: secret-set GEMINI_API_KEY          (値は端末で入力する。履歴にも引数にも残らない)
+#   1 回だけ渡す: with-secret GEMINI_API_KEY -- <command> [args...]
+#   常に渡す:   secret-wrap <command> GEMINI_API_KEY   (~/.bashrc_local に書く。<command> を包む関数ができる)
+#   削除:       secret-rm GEMINI_API_KEY
+secret-set() {
+  [[ $# -eq 1 ]] || { echo "usage: secret-set NAME" >&2; return 2; }
+  security add-generic-password -U -a "$USER" -s "env/$1" -w
+}
+secret-rm() {
+  [[ $# -eq 1 ]] || { echo "usage: secret-rm NAME" >&2; return 2; }
+  security delete-generic-password -a "$USER" -s "env/$1" >/dev/null
+}
+with-secret() {
+  local names=() n v
+  while [[ $# -gt 0 && "$1" != "--" ]]; do names+=("$1"); shift; done
+  if [[ ${#names[@]} -eq 0 || $# -lt 2 ]]; then
+    echo "usage: with-secret NAME [NAME...] -- command [args...]" >&2
+    return 2
+  fi
+  shift
+  (
+    for n in "${names[@]}"; do
+      v=$(security find-generic-password -a "$USER" -s "env/$n" -w 2>/dev/null) || {
+        echo "with-secret: キーチェーンに $n がありません (secret-set $n で登録)" >&2
+        exit 1
+      }
+      export "$n=$v"
+    done
+    "$@"
+  )
+}
+secret-wrap() {
+  [[ $# -ge 2 ]] || { echo "usage: secret-wrap COMMAND NAME [NAME...]" >&2; return 2; }
+  local cmd=$1; shift
+  eval "$cmd() { with-secret $* -- command $cmd \"\$@\"; }"
+}
+
 if [[ -f "$HOME/.bashrc_local" && -r "$HOME/.bashrc_local" ]]; then
   . "$HOME/.bashrc_local"
 fi
