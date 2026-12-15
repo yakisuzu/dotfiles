@@ -17,5 +17,9 @@ echo --------------------
 echo init claude
 call .\script\claude.bat
 
+echo --------------------
+echo init agents
+call .\script\agents.bat
+
 popd
 pause

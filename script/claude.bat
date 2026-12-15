@@ -16,15 +16,15 @@ rem ------------------------------
 
   rem mklink hooks
   if exist "%USERPROFILE%\.claude\hooks" ( rmdir "%USERPROFILE%\.claude\hooks" )
-  mklink /D "%USERPROFILE%\.claude\hooks" "%~dp0claude\hooks"
+  mklink /D "%USERPROFILE%\.claude\hooks" "%CD%\claude\hooks"
 
   rem mklink rules
   if exist "%USERPROFILE%\.claude\rules" ( rmdir "%USERPROFILE%\.claude\rules" )
-  mklink /D "%USERPROFILE%\.claude\rules" "%~dp0claude\rules"
+  mklink /D "%USERPROFILE%\.claude\rules" "%CD%\claude\rules"
 
   rem mklink skills
   if exist "%USERPROFILE%\.claude\skills" ( rmdir "%USERPROFILE%\.claude\skills" )
-  mklink /D "%USERPROFILE%\.claude\skills" "%~dp0claude\skills"
+  mklink /D "%USERPROFILE%\.claude\skills" "%CD%\claude\skills"
 
   rem copy CLAUDE.local.md
   call :COPY_NOT_EXISTS .\claude\CLAUDE.local.md .claude\CLAUDE.local.md

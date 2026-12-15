@@ -103,11 +103,13 @@ echo --------------------
 echo init codex
 mkdir -p "$HOME/.codex"
 COPY_NOT_EXISTS "$PWD/codex/config.toml" "$HOME/.codex/config.toml"
+LINK_OVERRIDE "$PWD/agents/AGENTS.md" "$HOME/.codex/AGENTS.md"
 
 echo --------------------
 echo init agy
 mkdir -p "$HOME/.gemini/config"
 LINK_OVERRIDE "$PWD/agy/hooks.json" "$HOME/.gemini/config/hooks.json"
+LINK_OVERRIDE "$PWD/agents/AGENTS.md" "$HOME/.gemini/GEMINI.md"
 
 unset LINK_OVERRIDE
 unset MERGE_JSON
