@@ -236,6 +236,9 @@ if [[ -f "$HOME/.bashrc_local" && -r "$HOME/.bashrc_local" ]]; then
   . "$HOME/.bashrc_local"
 fi
 
+export T3CODE_TELEMETRY_ENABLED=false
+export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true
+
 # TTS (Claude Code / Codex / AGY 音声報告: ~/.bashrc_local や実行時環境変数で未設定のもののみ既定値を補完)
 export CLAUDE_SAY_ENABLED="${CLAUDE_SAY_ENABLED:-false}"
 export CODEX_SAY_ENABLED="${CODEX_SAY_ENABLED:-false}"
