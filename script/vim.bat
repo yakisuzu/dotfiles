@@ -4,21 +4,24 @@ exit /b
 rem ------------------------------
 :MAIN
   rem mklink file
-  call :MKLINK .\vim\_vimrc.vim
-  call :MKLINK .\vim\_vimrc_local.vim
-  call :MKLINK .\vim\_gvimrc.vim
-  call :MKLINK .\vim\.ideavimrc
-  call :MKLINK .\vim\.vscodevimrc
+  call :MKLINK .\vim\_vimrc.vim _vimrc
+  call :MKLINK .\vim\_vimrc_local.vim _vimrc_local
+  call :MKLINK .\vim\_gvimrc.vim _gvimrc
+  call :MKLINK .\vim\.ideavimrc .ideavimrc
+  call :MKLINK .\vim\.vscodevimrc .vscodevimrc
 
   rem mklink dir
-  for /F "usebackq" %%i in (`dir /AD /B /S .\vim\.vim\*`) do (
-    call :MKLINK_DIR %%i
+  if exist ".\vim\.vim" (
+    if not exist "%USERPROFILE%\.vim" ( mkdir "%USERPROFILE%\.vim" )
+    for /F "usebackq" %%i in (`dir /AD /B /S .\vim\.vim\*`) do (
+      call :MKLINK_DIR %%i
+    )
   )
 exit /b
 
 rem ------------------------------
 :MKLINK
-  set f_link=%USERPROFILE%\%~n1
+  set f_link=%USERPROFILE%\%~2
   set f_file=%~dpnx1
 
   if exist "%f_link%" ( del "%f_link%" )

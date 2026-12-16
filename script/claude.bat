@@ -6,8 +6,8 @@ rem ------------------------------
   rem mkdir .claude
   if not exist "%USERPROFILE%\.claude" ( mkdir "%USERPROFILE%\.claude" )
 
-  rem copy settings.json (base をテンプレートとして初回のみコピー。jq が無いため merge はしない)
-  rem 旧 symlink が残っていたら削除して実体ファイル化する
+  rem copy settings.json (copy base as template on first run; no jq available to merge)
+  rem remove legacy symlink if present so settings.json becomes a regular file
   dir /a:l "%USERPROFILE%\.claude\settings.json" >nul 2>&1 && del "%USERPROFILE%\.claude\settings.json"
   call :COPY_NOT_EXISTS .\claude\settings.base.json .claude\settings.json
 
