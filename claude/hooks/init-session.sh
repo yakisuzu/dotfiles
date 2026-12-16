@@ -37,7 +37,8 @@ if [[ -n "$SESSION_ID" && -x "$CLAUDE_TASK_BIN" ]]; then
   fi
   if [[ -n "$TASK_ID" && "$TRIGGER" != "compact" ]]; then
     TASK_SESSION_NAME=$(jq -r '.name // empty' "$HOME/.claude/sessions/$PPID.json" 2>/dev/null) || TASK_SESSION_NAME=""
-    "$CLAUDE_TASK_BIN" link "$TASK_ID" "$SESSION_ID" "$TASK_SESSION_NAME" >/dev/null 2>&1 || TASK_ID=""
+    # T3 Code の session は thread id も渡す (session 終了後も移動先を残すため。tmux 等では空)
+    "$CLAUDE_TASK_BIN" link "$TASK_ID" "$SESSION_ID" "$TASK_SESSION_NAME" "${T3CODE_THREAD_ID:-}" >/dev/null 2>&1 || TASK_ID=""
   fi
   [[ -n "$TASK_ID" ]] || TASK_ID=$("$CLAUDE_TASK_BIN" id-of-session "$SESSION_ID" 2>/dev/null) || TASK_ID=""
   if [[ -n "$TASK_ID" ]]; then

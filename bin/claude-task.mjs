@@ -59,7 +59,7 @@
 //                                    (start_on / hold_until は YYYY-MM-DD。空にすると外れる。変更は log に残す)
 //                                    (cron は 5 フィールドの cron 式 (ローカル時刻)。schedule 種別の実行間隔。変更は log に残す)
 //   claude-task log <id> <msg...>    ログ追記
-//   claude-task link <id> <session_id> [session_name]
+//   claude-task link <id> <session_id> [session_name] [t3_thread_id]
 //                                    session と紐付けて running にする (SessionStart hook が呼ぶ)
 //   claude-task adopt <session名|session_id> [title...]
 //                                    タスク外の live session を running タスクとして取り込む
@@ -661,28 +661,35 @@ function backendOrder() {
 // ---------------------------------------------------------------------------
 // 移動先 (locator) の導出。タスクは locate / ls --json (locator)、タスク外の session は ls --json / focus が同じ定義を使う。
 //   t3Links:  thread id と environment id からアプリ内リンクと web リンクを作る (environment id が無ければ空文字)
-//   locators: タスクの移動先候補。生きている session 側が先、同条件なら order (backend の順)。tmux は紐付いた session が生きているときだけ
-//   sessionLocator: タスクに紐付かない session の移動先 (1 つ、無ければ null)。threads は pid → T3CODE_THREAD_ID。
+//   liveThread: 生きている T3 Code の session のプロセスから引いた thread id (T3CODE_THREAD_ID。引けなければ '')。threads は pid → thread id
+//   locators: タスクの移動先候補。生きている session 側が先、同条件なら order (backend の順)。tmux は紐付いた session が生きているときだけ。
+//             紐付いた session が生きた T3 Code の session なら、記録済みの t3_thread_id が空でも食い違っていても liveThread を優先する
+//   sessionLocator: タスクに紐付かない session の移動先 (1 つ、無ければ null)。
 //             T3 Code の session は registry の tmux があっても thread を優先する (T3 は tmux の外の pane ではないため)
 // ---------------------------------------------------------------------------
 function t3Links(tid, e) {
   if (tid === '' || e === '') return { link: '', web_link: '' };
   return { link: `t3-thread://v2/${e}/${tid}`, web_link: `https://app.t3.codes/threads/${e}/${uri(tid)}` };
 }
-function locators(s, tid, e, order) {
+function liveThread(s, threads) {
+  if (!s || !alt(s.alive, false) || alt(s.entrypoint, '') !== 't3-code') return '';
+  return alt(threads.get(ts(s.pid)), '');
+}
+function locators(s, tid, e, order, live = '') {
   const rank = b => { const i = order.indexOf(b); return i < 0 ? 99 : i; };
   const alive = alt(s?.alive, false);
   const c = [];
   if (alive && alt(s?.tmux, '') !== '') c.push({ backend: 'tmux', target: s.tmux, alive: true, rank: rank('tmux') });
-  if (tid !== '') {
-    c.push({ backend: 't3', thread_id: tid, ...t3Links(tid, e), alive: !!(alive && alt(s?.entrypoint, '') === 't3-code'), rank: rank('t3') });
+  const t3tid = live !== '' ? live : tid;
+  if (t3tid !== '') {
+    c.push({ backend: 't3', thread_id: t3tid, ...t3Links(t3tid, e), alive: !!(alive && alt(s?.entrypoint, '') === 't3-code'), rank: rank('t3') });
   }
   return sortBy(c, x => [x.alive ? 0 : 1, x.rank]).map(({ alive: _a, rank: _r, ...rest }) => rest);
 }
 function sessionLocator(s, threads, e) {
   if (!alt(s.alive, false)) return null;
-  const tid = alt(threads.get(ts(s.pid)), '');
-  if (s.entrypoint === 't3-code' && tid !== '') return { backend: 't3', thread_id: tid, ...t3Links(tid, e) };
+  const tid = liveThread(s, threads);
+  if (tid !== '') return { backend: 't3', thread_id: tid, ...t3Links(tid, e) };
   if (alt(s.tmux, '') !== '') return { backend: 'tmux', target: s.tmux };
   return null;
 }
@@ -767,7 +774,7 @@ async function enriched({ repos = 'all' } = {}) {
         ? Math.floor((nowe - a.epoch) / 86400) : null,
       t3_link: t.t3_thread_id !== '' && t3env !== '' ? `t3-thread://v2/${t3env}/${t.t3_thread_id}` : '',
       // 移動先 (locate の先頭と同じ。移動できなければ null)。session_alive / session_cwd は GUI の表示用
-      locator: locators(s, t.t3_thread_id, t3env, order)[0] ?? null,
+      locator: locators(s, t.t3_thread_id, t3env, order, liveThread(s, threads))[0] ?? null,
       session_alive: alt(s?.alive, false),
       session_cwd: alt(s?.cwd, ''),
       gate: gateOf(t, td),
@@ -1048,12 +1055,15 @@ function cmdLog(id, msg) {
   updateTask(id, (t, at) => pushLog(t, at, msg.join(' ') + callerTag()));
 }
 
-function cmdLink(id, sid, name) {
+// tid: 紐付ける session が T3 Code の thread で動いているときの thread id (空なら t3_thread_id は触らない)。
+// 呼び出し元の環境変数ではなく、紐付ける session のものを渡す (他の session を紐付ける adopt / t3LinkBackup で取り違えないため)
+function cmdLink(id, sid, name, tid = '') {
   requireTask(id);
   if (!sid) die('link: session_id が必要です');
   lock();
   updateTask(id, (t, at) => {
     t.session_id = sid;
+    if (tid !== '' && alt(t.t3_thread_id, '') !== tid) { pushLog(t, at, 't3_thread_id: ' + s0(alt(t.t3_thread_id, '')) + ' -> ' + tid); t.t3_thread_id = tid; }
     t.session_name = name !== '' ? name : (t.session_name ?? null);
     t.status = t.status === 'done' || t.status === 'dropped' ? t.status : 'running';
     pushLog(t, at, 'link session ' + cpSlice(sid, 0, 8) + (name !== '' ? ` (${name})` : ''));
@@ -1072,7 +1082,7 @@ function cmdAdopt(args) {
   const title = rest || name || `session ${cpSlice(sid, 0, 8)}`;
   const id = cmdAdd(['--dir', foldHome(cwd0), '--', title], { quiet: true });
   unlock();
-  cmdLink(id, sid, name);
+  cmdLink(id, sid, name, s.entrypoint === 't3-code' && s.alive ? alt(t3Threads([ts(s.pid)]).get(ts(s.pid)), '') : '');
   out(id);
 }
 
@@ -1314,7 +1324,7 @@ function t3LinkBackup(task, tid, before) {
     for (const s of liveSessions().filter(x => x.entrypoint === 't3-code')) {
       const pid = ts(s.pid);
       if (run('ps', ['eww', '-p', pid]).stdout.includes(`T3CODE_THREAD_ID=${tid}`)) {
-        cmdLink(task, ts(s.sessionId), ts(s.name));
+        cmdLink(task, ts(s.sessionId), ts(s.name), tid);
         unlock();
         return;
       }
@@ -1466,7 +1476,8 @@ function locate(id) {
   const reg = sid ? (liveSessions().find(s => s.sessionId === sid) ?? null) : null;
   const bo = backendOrder();
   if (bo.error) err(`claude-task: ${bo.error}`);
-  return locators(reg, field(t, 't3_thread_id'), t3EnvId(), bo.list);
+  const live = reg && reg.alive && reg.entrypoint === 't3-code' ? liveThread(reg, t3Threads([ts(reg.pid)])) : '';
+  return locators(reg, field(t, 't3_thread_id'), t3EnvId(), bo.list, live);
 }
 
 // tmux の pane を選択して、最後に操作した client をその session に切り替える。target は "<session>:<@window>.<%pane>"
@@ -1928,7 +1939,7 @@ function boardModel(e, all, resp) {
   const tlive = t => t.status === 'running' && LIVE_ON.includes(t.live);
   const finish = r => {
     const hs = r.session_id !== '' && !!r.alive;
-    return { ...r, launchable: r.task !== '' && r.locator === null && ['queued', 'inbox', 'running', 'waiting'].includes(r.status),
+    return { ...r, launchable: r.task !== '' && r.locator === null && !hs && ['queued', 'inbox', 'running', 'waiting'].includes(r.status),
       has_session: hs, last_response: hs ? alt(resp.get(r.session_id), '') : '' };
   };
   const trow = t => {
@@ -2229,7 +2240,12 @@ async function main(argv) {
     case 'show': cmdShow(a0); break;
     case 'set': cmdSet(a0, a.slice(1)); break;
     case 'log': cmdLog(a0, a.slice(1)); break;
-    case 'link': cmdLink(a0, a1, a[2] ?? ''); break;
+    case 'link': {
+      // thread id は 4 番目の引数。省略時は自分自身の session を紐付けるときだけ環境変数 T3CODE_THREAD_ID を使う
+      const own = a1 !== '' && a1 === (env.CLAUDE_CODE_SESSION_ID || '');
+      cmdLink(a0, a1, a[2] ?? '', a[3] ?? (own ? (env.T3CODE_THREAD_ID || '') : ''));
+      break;
+    }
     case 'adopt': cmdAdopt(a); break;
     case 'done': await cmdFinish(a0, 'done', a.slice(1)); break;
     case 'drop': await cmdFinish(a0, 'dropped', a.slice(1)); break;

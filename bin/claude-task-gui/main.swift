@@ -221,6 +221,9 @@ struct Row: Identifiable, Decodable {
     var launchable = false
     var prs: [String] = []  // owner/repo#N
 
+    /// タスクに紐付いた session は生きているのに移動先が無い (起動すると二重になるので launchable にならない)
+    var stuck: Bool { !taskId.isEmpty && locator == nil && !launchable && !live.isEmpty && live != "exited" }
+
     enum K: String, CodingKey {
         case key, task, title, sub, priority, kind, live, depth, parent, launchable, open, prs, locator
         case sessionId = "session_id", hasKids = "has_kids", isLastKid = "last_kid"
@@ -319,6 +322,7 @@ final class Model: ObservableObject {
             let m: String
             if r.locator != nil { m = focus([r.taskId.isEmpty ? r.sessionId : r.taskId]) }
             else if r.launchable { m = launchTask(r.taskId) }
+            else if r.stuck { m = "「\(r.title)」に紐付いた session は生きているが、移動先 (T3 Code の thread / tmux) を特定できない。二重起動を避けるため起動しない" }
             else { m = "「\(r.title)」は tmux / T3 Code 上の生きた session が無く、起動できる状態でもない" }
             DispatchQueue.main.async { self.message = m }
         }
@@ -355,11 +359,13 @@ func locatorIcon(_ l: Locator?, launchable: Bool) -> String {
     }
 }
 
-func locatorHelp(_ l: Locator?, launchable: Bool) -> String {
+func locatorHelp(_ l: Locator?, launchable: Bool, stuck: Bool = false) -> String {
     switch l?.backend {
     case "t3": return "T3 Code の thread を開く"
     case "tmux": return "tmux の session に移動"
-    default: return launchable ? "session を起動して開始 (tmux window / T3 Code thread)" : ""
+    default:
+        if stuck { return "session は生きているが移動先を特定できない (二重起動を避けるため起動しない)" }
+        return launchable ? "session を起動して開始 (tmux window / T3 Code thread)" : ""
     }
 }
 
@@ -438,7 +444,7 @@ struct RowView: View {
             .buttonStyle(.plain)
             .disabled(row.locator == nil && !row.launchable)
             .opacity(row.locator != nil || row.launchable ? 0.85 : 0.15)
-            .help(locatorHelp(row.locator, launchable: row.launchable))
+            .help(locatorHelp(row.locator, launchable: row.launchable, stuck: row.stuck))
         }
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background(row.depth > 0 ? BranchLine(isLast: row.isLastKid).stroke(Color.secondary.opacity(0.6), lineWidth: 1) : nil)
