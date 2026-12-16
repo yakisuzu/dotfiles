@@ -56,5 +56,8 @@
     "type": "command",
     "command": "~/dotfiles/bin/claude-task statusline",
     "padding": 0
+  },
+  "env": {
+    "CLAUDE_TASK_BACKENDS": "t3,tmux"
   }
 }
