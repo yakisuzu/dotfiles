@@ -146,7 +146,7 @@ func classifyInstruction(_ instruction: String, repos: [String]) -> Intake? {
 
     repo の候補: \(repos.joined(separator: ", "))
     - repo: 候補から 1 つ選ぶ。指示から決められないとき、または repo をまたぐときは空文字
-    - type: 成果物が PR / コード変更なら "work"、調査・質問への回答など結論で閉じるなら "analysis"
+    - type: 成果物が PR / コード変更なら "work"、調査・質問への回答など結論で閉じるなら "analysis"。不具合の報告 (「おかしい」「動かない」「エラーになる」) は、質問形でも "work" (調べて直すまでが依頼)。迷ったら "work"
     - title: 日本語 10-30 字の名詞句 (issue / PR 番号・repo 名は入れない)
 
     出力形式: {"repo":"","type":"work","title":""}

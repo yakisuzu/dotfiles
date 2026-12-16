@@ -1550,7 +1550,7 @@ function cmdBrief(id) {
     let msg = `Task: この session は ${id} (${typeLabel(type)}) を担当 (\`claude-task show ${id}\`)。`;
     switch (type) {
       case 'analysis':
-        msg += `コードは変更しない。結論が出たら \`claude-task done ${id} <問題なし|issue や Slack の URL|plan のパス>\` で閉じる (タスクは done で消えるので、残す結論は先に plan の research-*.md か issue に書く)。修正が要ると分かったら /hadou で作業タスクとして積む`;
+        msg += `まず調べて結論を出す。修正が不要なら \`claude-task done ${id} <問題なし|issue や Slack の URL|plan のパス>\` で閉じる (タスクは done で消えるので、残す結論は先に plan の research-*.md か issue に書く)。修正が要ると分かったら、閉じずにこの session で続ける: \`claude-task set ${id} type=work\` で作業に変え (title が調査のままなら \`title=\` も直す)、Worktree Rule に従って修正し、作業の完了手順 (\`claude-task brief ${id}\`) で閉じる。/hadou で別タスクに積むのは、別 repo の修正・複数タスクに分かれる修正・今はやらない修正だけ (すぐやる分は「起動まで」で積む)`;
         break;
       case 'request':
         msg += `依頼を送ったら \`claude-task set ${id} waiting_on=<相手・依頼先 URL>\`、返答を得たら \`claude-task done ${id} <返答の要旨か URL>\``;
