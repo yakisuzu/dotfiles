@@ -16,7 +16,7 @@ Claude Code / Codex / Antigravity (agy) 共通の指示。特定ツールの機�
 
 ## Worktree Rule
 
-- **dotfiles repo は例外**: worktree も PR も使わず、main で直接作業して main に push する (個人の設定 repo で、この運用が前提)。以下の確認と worktree 提案は dotfiles では行わない。ただし、自分が入れていない未コミット変更が main にあるときは、巻き込まず内容をユーザーに見せ、自分の変更とは別コミットにする (他 session のコミット漏れの可能性がある)
+- **dotfiles repo は例外**: worktree も PR も使わず、main で直接作業する (個人の設定 repo で、この運用が前提)。以下の確認と worktree 提案は dotfiles では行わない。commit は動作確認の単位で切り、変更が動作確認できる状態になったらユーザーに commit を促す。push は動作確認が取れてからにする (確認前に push しない)。ただし、自分が入れていない未コミット変更が main にあるときは、巻き込まず内容をユーザーに見せ、自分の変更とは別コミットにする (他 session のコミット漏れの可能性がある)
 - ファイルを編集・作成する前に、`git branch --show-current`、`git diff --stat`、`git diff --cached --stat` で現在の branch と未コミット変更を確認する
 - main/master にいて未コミット変更が無い場合だけ、そのまま作業に入る
 - それ以外は、ユーザーの返答を得るまでファイルを変更しない
