@@ -1,6 +1,6 @@
 // claude-task の一覧 GUI。`claude-task ls --board-json` (一覧のビューモデル) を読んで描き、行のクリックで該当 session へ移動する (tmux の pane / T3 Code の thread)。
 // 区分・並び・状態ラベル・補足・起動可否・最後の応答時刻の並びは claude-task が組み立てる (ターミナルの出力や T3 Code 向けの `ls --board` と同じモデル)。
-// 起動・移動・移動先 (locator) の判定も claude-task に委譲する (`launch` / `spawn` / `focus` / `session-name`)。
+// 起動・移動・移動先 (locator) の判定も claude-task に委譲する (`add` / `launch` / `focus`)。
 // この GUI に残るのは、行の描画と開閉の状態、tmux の client を持つ端末アプリの前面化、T3 Code の URL を開く処理だけ。
 // 状態は持たず 3 秒ごとに導出し直す (claude-task の「保存せず導出する」方針に揃える)。
 import AppKit
@@ -30,6 +30,8 @@ func run(_ exe: String, _ args: [String]) -> (out: String, err: String, ok: Bool
     p.arguments = args
     var env = ProcessInfo.processInfo.environment
     env["PATH"] = toolPath + ":" + (env["PATH"] ?? "")
+    // GUI は settings.json の env を受け取らないので、起動先は T3 を既定にする (使えなければ tmux へ fallback)
+    if env["CLAUDE_TASK_BACKENDS"] == nil { env["CLAUDE_TASK_BACKENDS"] = "t3,tmux" }
     p.environment = env
     let pipe = Pipe(), errPipe = Pipe()
     p.standardOutput = pipe
@@ -125,28 +127,61 @@ func sessionDir() -> String {
     return home
 }
 
-/// 指示を渡した単独の session を claude-task spawn で起動する (backend は CLAUDE_TASK_BACKENDS の順)。
-/// 単発で終えるか、session 自体をタスク / epic にするかは、起動された session が指示の内容で決める。
-func launchSession(_ instruction: String) -> String {
-    let proposed = run(taskBin, ["session-name", instruction])
-    let name = proposed.ok ? proposed.out.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+/// session_dir 直下の git repo (名前 → 本体パス)。haiku に対象 repo を選ばせる候補。
+func candidateRepos() -> [(name: String, path: String)] {
+    let base = sessionDir()
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
+    return names.sorted().compactMap { n in
+        FileManager.default.fileExists(atPath: base + "/" + n + "/.git") ? (n, base + "/" + n) : nil
+    }
+}
+
+struct Intake { var repo = "", type = "work", title = "" }
+
+/// 指示から対象 repo・種別・タスク名を haiku で特定する (hook・skill・tool・session 保存なしの 1 回きりの呼び出し)。
+/// 失敗や不正な出力のときは nil。
+func classifyInstruction(_ instruction: String, repos: [String]) -> Intake? {
     let prompt = """
-    次の指示を、この session で実行してください。作業ディレクトリは複数 repo の親なので、対象の repo は指示から判断して移動・参照する (決まらないときだけ聞き返す)。
+    次の指示を実行するタスクについて、対象の repo・種別・タスク名を決め、JSON 1 行だけを返してください (説明やコードフェンスは不要)。
+
+    repo の候補: \(repos.joined(separator: ", "))
+    - repo: 候補から 1 つ選ぶ。指示から決められないとき、または repo をまたぐときは空文字
+    - type: 成果物が PR / コード変更なら "work"、調査・質問への回答など結論で閉じるなら "analysis"
+    - title: 日本語 10-30 字の名詞句 (issue / PR 番号・repo 名は入れない)
+
+    出力形式: {"repo":"","type":"work","title":""}
 
     指示:
     \(instruction)
-
-    進め方は指示の内容で決める。確認は挟まず、合意が要る場面だけ聞き返す。
-    - 単発で済む (調査・質問への回答・軽い修正・タスクの移動や drop など): そのまま実行して終える。タスクにしない
-    - 追跡する価値がある (PR まで続く作業、日をまたぐ、後で見返す): この session 自体をタスクにする。`claude-task adopt "$CLAUDE_CODE_SESSION_ID" <title>` で取り込み (title は日本語 10-30 字の名詞句。issue / PR 番号・repo 名は入れない)、`claude-task set T-<n> type=<work|analysis> dir=<repo の本体パス (~ 始まり)> priority=<1-4> customer=<名前|全体> body=<自己完結した依頼文>` で整える。work なら作業内容だけを表す短い英語の kebab-case を考え、`claude-task worktree-name T-<n> <候補>` の出力を EnterWorktree の name に渡す。候補を作れないときは省略する。完了は種別ごとの手順 (work: PR 作成時に `claude-task set T-<n> prs=<owner/repo#N>`、analysis: `claude-task done T-<n> <結論>`)
-    - 複数の独立した作業に割れる: この session を epic として取り込み (type=epic、summary 必須)、子は `claude-task add --parent T-<n> --type <...> --dir <dir> --priority <1-4> --body <依頼文> -- <title>` で積む (順序があれば --blocked-by)。epic の session は振り分けと進捗の親で、自分では実装しない
-    - 自動で作るブランチ名と worktree 名は作業内容だけで決める。個人名、アカウント名、タスク番号は入れない。
-    - 優先度は 1 復旧 / 2 優先 / 3 目標 / 4 その他。迷ったら 4 (格上げはユーザーが決める)
-    - タスクファイルは直接編集せず、必ず claude-task 経由で読み書きする。積む前に `claude-task ls --all --json` で同じ内容の未完了タスクが無いか確認する
     """
-    // session id は事前に決めない (T3 Code の thread では指定できない)。起動された session の CLAUDE_CODE_SESSION_ID を adopt に渡す
-    let r = run(taskBin, ["spawn", "--name", name.isEmpty ? "work" : name, "--dir", sessionDir(), "--model", "sonnet", "--", prompt])
-    return presentLaunched(r, label: name.isEmpty ? "session" : name)
+    let claude = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude", NSHomeDirectory() + "/.local/bin/claude"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+    guard let claude else { return nil }
+    let r = run(claude, ["-p", "--model", "haiku", "--no-session-persistence", "--disable-slash-commands",
+                         "--tools", "", "--settings", "{\"disableAllHooks\":true}", "--output-format", "text", prompt])
+    guard r.ok, let open = r.out.firstIndex(of: "{"), let close = r.out.lastIndex(of: "}"), open < close,
+          let j = jsonObject(String(r.out[open...close])) else { return nil }
+    var i = Intake()
+    i.repo = (j["repo"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if let t = j["type"] as? String, ["work", "analysis"].contains(t) { i.type = t }
+    i.title = (j["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return i
+}
+
+/// 指示から起動する。haiku で対象 repo を特定し、必ずタスクとして積んで (claude-task add)、起動 dir を決めてから
+/// claude-task launch に渡す (backend は CLAUDE_TASK_BACKENDS の順)。repo を決められないときは session_dir で起動する。
+func launchSession(_ instruction: String) -> String {
+    let repos = candidateRepos()
+    let intake = classifyInstruction(instruction, repos: repos.map { $0.name })
+    let dir = repos.first { $0.name == intake?.repo }?.path ?? sessionDir()
+    let type = intake?.type ?? "work"
+    var title = intake?.title ?? ""
+    if title.isEmpty { title = String(instruction.split(separator: "\n").first?.prefix(30) ?? "作業") }
+    let body = instruction + "\n\n確認は挟まず、合意が要る場面だけ聞き返す。"
+    let added = run(taskBin, ["add", "--type", type, "--dir", dir, "--priority", "4", "--customer", "全体", "--body", body, "--", title])
+    let id = added.out.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard added.ok, id.hasPrefix("T-") else { return failureText(added, "タスクを積めない") }
+    return presentLaunched(run(taskBin, ["launch", id]), label: "\(id) \(title)")
 }
 
 func raiseTerminalTab(tty: String) {
