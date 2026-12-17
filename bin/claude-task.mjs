@@ -134,6 +134,8 @@ const env = process.env;
 const HOME = env.HOME || os.homedir();
 
 const CLAUDE_DIR = env.CLAUDE_CONFIG_DIR || `${HOME}/.claude`;
+// 個人ローカルの設定 (git 管理外。org 固有の値を置く: workRunner と、dotfiles-privacy の確認が使う privacyTermsDeny)。テンプレートは dotfiles の claude/local.json
+const LOCAL_CONFIG = env.CLAUDE_LOCAL_CONFIG || `${CLAUDE_DIR}/local.json`;
 const TASKS_DIR = `${CLAUDE_DIR}/plans/.tasks`;
 const SESSIONS_DIR = `${CLAUDE_DIR}/sessions`;
 const LOCAL_MD = `${CLAUDE_DIR}/CLAUDE.local.md`;
@@ -1542,6 +1544,21 @@ function cmdFocus(args) {
 // ---------------------------------------------------------------------------
 // brief / armed / prs
 // ---------------------------------------------------------------------------
+// 作業タスクの完走に使う skill を、個人ローカルの設定 (LOCAL_CONFIG の workRunner) から引く。
+// rules は上から順に、タスクの dir が rule.dir を含む最初の 1 件を採用する (Plan Group の mapping と同じ照合)。
+// org 固有の skill 名を dotfiles に書かず、照合も LLM に任せないために script で決める。設定が無い・壊れている・一致しないときは既定の /work-to-pr
+function workRunnerBrief(id) {
+  const fallback = '進め方の既定は /work-to-pr (検証 → セルフレビュー → PR 作成 → PR コメント解決 → CI 確認をループで回し、直せるものは直し切って報告する。確認は挟まず、合意が要る場面だけ聞き返す)。';
+  let wr;
+  try { wr = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).workRunner; } catch { return fallback; }
+  const dir = expandHomeStr(ts(taskField(id, 'dir') || ''));
+  const rules = Array.isArray(wr?.rules) ? wr.rules : [];
+  const hit = rules.find(r => typeof r?.dir === 'string' && r.dir && typeof r?.skill === 'string' && r.skill && dir.includes(r.dir));
+  if (!hit) return fallback;
+  const notes = [wr.notes, hit.notes].filter(n => typeof n === 'string' && n).join(' ');
+  return `進め方: Skill \`${hit.skill}\` で完走する (worktree はタスク起動で用意済みのものを使う。この skill を使えない状況なら /work-to-pr)。${notes ? notes.replace(/[。.\s]*$/, '') + '。' : ''}`;
+}
+
 // 担当 session に注入する 1 行 (SessionStart hook が使う)。完了の仕方は種別で変わるため、文面を script で決める
 function cmdBrief(id) {
   requireTask(id);
@@ -1569,6 +1586,7 @@ function cmdBrief(id) {
         msg += `epic の親 session。\`claude-task tree ${id}\` で子と依存を把握し、子は \`/hadou parent: ${id} <依頼文>\` で積み、起動は \`/hadou <n>\` をユーザーに提案する (自分では実装しない)。子がすべて終わったら \`claude-task done ${id}\``;
         break;
       default:
+        msg += workRunnerBrief(id);
         msg += `PR を作ったら \`claude-task set ${id} prs=<owner/repo#N>\`、完了したら \`claude-task done ${id}\` (PR 以外の成果物は \`done ${id} <URL>\`)`;
     }
     if (parent) {

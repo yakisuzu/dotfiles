@@ -98,6 +98,7 @@ LINK_OVERRIDE "$PWD/claude/hooks" "$HOME/.claude/hooks"
 LINK_OVERRIDE "$PWD/claude/rules" "$HOME/.claude/rules"
 LINK_OVERRIDE "$PWD/claude/skills" "$HOME/.claude/skills"
 COPY_NOT_EXISTS "$PWD/claude/CLAUDE.local.md" "$HOME/.claude/CLAUDE.local.md"
+COPY_NOT_EXISTS "$PWD/claude/local.json" "$HOME/.claude/local.json"
 
 echo --------------------
 echo init codex

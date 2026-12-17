@@ -1,0 +1,188 @@
+#!/usr/bin/env node
+// claude-privacy-terms - dotfiles に書いてはいけない固有名詞の一覧 (個人ローカル設定の privacyTermsDeny) を保守する。
+//
+//   claude-privacy-terms candidates       機械的に拾える候補のうち、一覧にも許容リストにも無いものを JSON で出す
+//                                         [{term, sources:[...], generic}]。generic は一般語に紛れやすい語 (短い・英小文字だけの短語) の目印
+//   claude-privacy-terms deny <語>...     一覧に追記する (大文字小文字を無視して重複を除く)。* は語の中の任意の文字列 (例: foo-*)
+//   claude-privacy-terms scan [--try <語>...]  標準入力の各行を一覧と照合し、一致した行を「行番号:語:行」で出す。一致があれば exit 1、無ければ 0。
+//                                         照合は単語単位・大文字小文字無視。一致した部分が許容リストの語にちょうど当たるなら見逃す。
+//                                         一覧が未設定なら標準エラーに出して exit 0 (対象なしで進める)。--try は一覧の代わりに渡した語で照合する (追記前の試し)
+//   claude-privacy-terms status <語>...   語ごとに、禁止・許容のどの登録に当たるかを JSON で出す [{term, deny, allow}] (当たらなければ null)
+//   claude-privacy-terms rm <語>...       両方のリストから、登録の文字列が一致する要素を消す (* は展開しない)
+//   claude-privacy-terms allow <語>...    dotfiles に書いてよい語として許容リスト (privacyTermsAllow) に入れる。候補に出なくなり、scan でも見逃す。* は任意の文字列 (例: foo-*)
+//   claude-privacy-terms list             一覧を 1 行 1 語で出す
+//
+// 候補の出どころ (どれも機械的に決まるもの。顧客名・コードネームのような判断が要る語は呼び出し側が足す):
+//   - CLAUDE.local.md の session_dir とその直下の Git リポジトリ名 (worktree のディレクトリ名は除く)、各リポジトリの remote の owner / repo
+//   - CLAUDE.local.md の Plan Group の mapping (dir pattern のパス要素と group 名)
+//   - 個人ローカル設定の workRunner.rules (dir のパス要素と skill の plugin 名)
+// 設定ファイル: $CLAUDE_LOCAL_CONFIG、無ければ <CLAUDE_CONFIG_DIR か ~/.claude>/local.json
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+
+const HOME = process.env.HOME || os.homedir();
+const CLAUDE_DIR = process.env.CLAUDE_CONFIG_DIR || `${HOME}/.claude`;
+const CONFIG = process.env.CLAUDE_LOCAL_CONFIG || `${CLAUDE_DIR}/local.json`;
+const LOCAL_MD = `${CLAUDE_DIR}/CLAUDE.local.md`;
+
+const die = m => { process.stderr.write(`claude-privacy-terms: ${m}\n`); process.exit(1); };
+const expand = p => p === '~' ? HOME : p.startsWith('~/') ? HOME + p.slice(1) : p;
+const strs = a => Array.isArray(a) ? a.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim()) : [];
+
+function readConfig() {
+  let raw;
+  try { raw = fs.readFileSync(CONFIG, 'utf8'); } catch { return {}; }
+  try { const c = JSON.parse(raw); return c && typeof c === 'object' && !Array.isArray(c) ? c : die(`${CONFIG} が object ではありません`); }
+  catch (e) { return die(`${CONFIG} を JSON として読めません: ${e.message}`); }
+}
+function writeConfig(c) {
+  fs.mkdirSync(path.dirname(CONFIG), { recursive: true });
+  const tmp = `${CONFIG}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(c, null, 2) + '\n');
+  fs.renameSync(tmp, CONFIG);
+}
+// 既存に無い語だけを key の配列に足し、足した語を返す
+function append(key, words) {
+  if (!words.length) die(`${key === 'privacyTermsDeny' ? 'deny' : 'allow'}: 語を 1 つ以上渡してください`);
+  const c = readConfig();
+  const cur = strs(c[key]);
+  const seen = new Set(cur.map(t => t.toLowerCase()));
+  const added = [];
+  for (const w of strs(words)) {
+    if (/\s/.test(w)) die(`"${w}": 空白を含む語は入れられません (照合は単語単位)`);
+    if (seen.has(w.toLowerCase())) continue;
+    seen.add(w.toLowerCase()); cur.push(w); added.push(w);
+  }
+  if (added.length) { c[key] = cur; writeConfig(c); }
+  process.stdout.write(added.length ? `追記: ${added.join(' ')}\n` : '追記なし (すべて登録済み)\n');
+}
+
+// glob (* だけ特別) を正規表現の本体にする。* は語を構成する文字 (英数字 _ -) の 0 文字以上で、空白や記号はまたがない
+const globBody = g => g.split('*').map(x => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[A-Za-z0-9_-]*');
+
+const wholeRe = g => new RegExp('^' + globBody(g) + '$', 'i');
+// 単語単位: 前後が英数字と _ でないこと (grep -w と同じ。- は語の区切りなので foo は foo-bar にも一致する)
+const wordRe = g => new RegExp(`(?<![A-Za-z0-9_])${globBody(g)}(?![A-Za-z0-9_])`, 'gi');
+
+// 標準入力を禁止リストと照合する。一致した部分が許容リストの語 (* 可) にちょうど当たるなら、その一致は見逃す
+// (例: 禁止 foo-* の下で、許容 foo-bar だけ書いてよい)。tryTerms を渡すと、設定の禁止リストの代わりにその語で照合する (追記前の試し)
+function scan(tryTerms) {
+  const c = readConfig();
+  const terms = tryTerms.length ? strs(tryTerms) : strs(c.privacyTermsDeny);
+  if (!terms.length) { process.stderr.write('claude-privacy-terms: privacyTermsDeny 未設定: 固有名詞の確認は対象なしで進める\n'); return; }
+  const res = terms.map(t => [t, wordRe(t)]);
+  const allows = strs(c.privacyTermsAllow).map(wholeRe);
+  let hit = false;
+  fs.readFileSync(0).toString('utf8').split('\n').forEach((line, n) => {
+    for (const [t, re] of res) {
+      re.lastIndex = 0;
+      let m, bad = false;
+      while ((m = re.exec(line))) {
+        if (m[0] === '') { re.lastIndex++; continue; }
+        if (!allows.some(a => a.test(m[0]))) { bad = true; break; }
+      }
+      if (bad) { hit = true; process.stdout.write(`${n + 1}:${t}:${line}\n`); break; }
+    }
+  });
+  if (hit) process.exitCode = 1;
+}
+
+// 語ごとに、今どちらのリストに当たるかを返す (* 付きの登録にも当てる)。会話や差分から拾った語を提案する前の確認に使う
+function status(words) {
+  if (!words.length) die('status: 語を 1 つ以上渡してください');
+  const c = readConfig();
+  // 禁止は scan と同じ単語単位で当てる (禁止 foo は foo-bar も拾うので、foo-bar は登録済みと答える)。許容は語の全体が当たるものだけ
+  const deny = w => strs(c.privacyTermsDeny).find(g => wordRe(g).test(w)) ?? null; // wordRe は毎回作るので lastIndex は持ち越さない
+  const allow = w => strs(c.privacyTermsAllow).find(g => wholeRe(g).test(w)) ?? null;
+  process.stdout.write(JSON.stringify(strs(words).map(w => ({ term: w, deny: deny(w), allow: allow(w) })), null, 2) + '\n');
+}
+
+// 両方のリストから、登録の文字列がちょうど一致する要素を消す (* は展開しない。パターンにまとめ直すときに使う)
+function remove(words) {
+  if (!words.length) die('rm: 語を 1 つ以上渡してください');
+  const c = readConfig();
+  const drop = new Set(strs(words).map(w => w.toLowerCase()));
+  const removed = [];
+  for (const key of ['privacyTermsDeny', 'privacyTermsAllow']) {
+    if (!Array.isArray(c[key])) continue;
+    c[key] = c[key].filter(t => { const d = typeof t === 'string' && drop.has(t.trim().toLowerCase()); if (d) removed.push(`${t} (${key === 'privacyTermsDeny' ? '禁止' : '許容'})`); return !d; });
+  }
+  if (removed.length) writeConfig(c);
+  process.stdout.write(removed.length ? `削除: ${removed.join(' ')}\n` : '削除なし (登録が見つからない)\n');
+}
+
+// 一般語に紛れやすい語の目印。追記するかは人が決める
+const isGeneric = t => t.length <= 3 || /^[a-z]{1,5}$/.test(t);
+// パスらしき文字列を固有名詞の候補になる要素に分ける (~ . .. と隠しディレクトリ、ホーム直下の定番は除く)
+const SKIP_PARTS = new Set(['', '~', '.', '..', 'work', 'src', 'repos', 'projects', 'home', 'users', path.basename(HOME).toLowerCase()]);
+const parts = p => p.split('/').map(s => s.trim()).filter(s => s && !s.startsWith('.') && !SKIP_PARTS.has(s.toLowerCase()));
+
+function candidates() {
+  const c = readConfig();
+  // 許容リストと禁止リストは * を語の中の任意の文字列として扱う (例: <名前>-* で同じ接頭辞の語をまとめる)
+  const allows = strs(c.privacyTermsAllow).map(wholeRe);
+  // 禁止は scan と同じ単語単位で当てる (禁止 foo があれば foo-bar は候補に出さない)
+  const denies = strs(c.privacyTermsDeny).map(wordRe);
+  const found = new Map(); // lower → {term, sources:Set}
+  const put = (term, source) => {
+    if (!term || /\s/.test(term) || allows.some(re => re.test(term)) || denies.some(re => { re.lastIndex = 0; return re.test(term); })) return;
+    const k = term.toLowerCase();
+    if (!found.has(k)) found.set(k, { term, sources: new Set() });
+    found.get(k).sources.add(source);
+  };
+
+  let md = '';
+  try { md = fs.readFileSync(LOCAL_MD, 'utf8'); } catch { /* 無ければ md 由来の候補なし */ }
+  const section = name => { const m = md.match(new RegExp(`^## ${name}\\n([\\s\\S]*?)(?=^## |$(?![\\s\\S]))`, 'm')); return m ? m[1] : ''; };
+
+  for (const line of section('Plan Group').split('\n')) {
+    const m = line.match(/^- ([^:]+):\s*(\S+)\s*$/);
+    if (!m) continue;
+    for (const p of parts(m[1])) put(p, 'Plan Group の dir');
+    put(m[2], 'Plan Group の group');
+  }
+
+  const sd = section('Session Dir').match(/^- session_dir:\s*(\S+)/m);
+  if (sd) {
+    const dir = expand(sd[1]);
+    put(path.basename(dir), 'session_dir');
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { /* 無ければ飛ばす */ }
+    for (const e of ents) {
+      if (!e.isDirectory() || e.name.startsWith('.')) continue;
+      const repo = path.join(dir, e.name);
+      let st;
+      try { st = fs.statSync(path.join(repo, '.git')); } catch { continue; }
+      // .git がファイルなら worktree (または submodule) で、ディレクトリ名は repo 名ではなく作業用の名前。名前は拾わず、remote だけ見る
+      if (st.isDirectory()) put(e.name, 'session_dir 直下の repo');
+      const r = spawnSync('git', ['-C', repo, 'remote', '-v'], { encoding: 'utf8' });
+      for (const l of (r.stdout || '').split('\n')) {
+        const m = l.match(/[:/]([^/:\s]+)\/([^/\s]+?)(?:\.git)?\s+\((?:fetch|push)\)$/);
+        if (m) { put(m[1], 'remote の owner'); put(m[2], 'remote の repo'); }
+      }
+    }
+  }
+
+  for (const r of Array.isArray(c.workRunner?.rules) ? c.workRunner.rules : []) {
+    if (typeof r?.dir === 'string') for (const p of parts(r.dir)) put(p, 'workRunner の dir');
+    if (typeof r?.skill === 'string' && r.skill.includes(':')) put(r.skill.split(':')[0], 'workRunner の plugin');
+  }
+
+  const out = [...found.values()].map(v => ({ term: v.term, sources: [...v.sources], generic: isGeneric(v.term) }))
+    .sort((a, b) => a.term.localeCompare(b.term));
+  process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+}
+
+const [cmd, ...args] = process.argv.slice(2);
+switch (cmd) {
+  case 'candidates': candidates(); break;
+  case 'scan': scan(args[0] === '--try' ? args.slice(1) : []); break;
+  case 'status': status(args); break;
+  case 'rm': remove(args); break;
+  case 'deny': append('privacyTermsDeny', args); break;
+  case 'allow': append('privacyTermsAllow', args); break;
+  case 'list': { const t = strs(readConfig().privacyTermsDeny); if (t.length) process.stdout.write(t.join('\n') + '\n'); break; }
+  default: die('usage: claude-privacy-terms candidates | scan [--try <語>...] | status <語>... | deny <語>... | allow <語>... | rm <語>... | list');
+}
