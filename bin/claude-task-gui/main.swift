@@ -371,7 +371,7 @@ func locatorHelp(_ l: Locator?, launchable: Bool, stuck: Bool = false) -> String
 
 func prioLabel(_ p: Int) -> String { ["", "復旧", "優先", "目標", "その他"][min(max(p, 0), 4)] }
 func prioColor(_ p: Int) -> Color { [.clear, .red, .orange, .blue, .gray][min(max(p, 0), 4)] }
-func kindIcon(_ k: String) -> String { ["analysis": "🔍", "work": "🔧", "request": "📨", "epic": "📦", "schedule": "⏰", "session": "💬"][k] ?? "" }
+func kindIcon(_ k: String) -> String { ["analysis": "🔍", "work": "🔧", "request": "📨", "epic": "📦", "session": "💬"][k] ?? "" }
 
 /// epic の子の枝線。縦棒は epic の開閉 chevron (幅 14) の真下。最後の子は中央で止めて └ にする。
 /// GeometryReader だと LazyVStack の再利用・開閉アニメーション中に寸法が古いまま残って崩れるため、Shape で描く

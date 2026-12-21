@@ -112,6 +112,10 @@ mkdir -p "$HOME/.gemini/config"
 LINK_OVERRIDE "$PWD/agy/hooks.json" "$HOME/.gemini/config/hooks.json"
 LINK_OVERRIDE "$PWD/agents/AGENTS.md" "$HOME/.gemini/GEMINI.md"
 
+# T3 Code の workflow 定義 (claude-task の定期実行)。ファイル単位のリンクだと編集しても T3 が読み直さないので、フォルダごとリンクする
+mkdir -p "$HOME/.t3"
+LINK_OVERRIDE "$PWD/t3/workflows" "$HOME/.t3/workflows"
+
 unset LINK_OVERRIDE
 unset MERGE_JSON
 unset COPY_NOT_EXISTS

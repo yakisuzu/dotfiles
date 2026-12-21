@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 //
-// claude-task - Claude session をまたぐタスク管理 (/hadou で積む・起動する、/bankai で把握・振り分ける)
+// claude-task - Claude session をまたぐタスク管理 (/hadou で積む・番号で起動する、/bankai で枠まで解放する)
 //
 // 状態の正は ~/.claude/plans/.tasks/<id>.json。書き込みはこのスクリプト経由のみ (スキーマと状態遷移を固定する)。
 // 置くのは未完了のタスクだけ。done / drop した時点でファイルを消し、closed/<id>.json に最小限 (title・種別・依存・PR・session) だけ残す。
@@ -10,15 +10,13 @@
 //
 // Usage:
 //   claude-task add [--type T] [--parent T-n] [--dir D] [--priority 1-4] [--customer C] [--summary S]
-//                   [--blocked-by T-1,T-2] [--waiting-on W] [--start-on YYYY-MM-DD] [--hold-until YYYY-MM-DD] [--cron "M H DoM Mon DoW"]
+//                   [--blocked-by T-1,T-2] [--waiting-on W] [--start-on YYYY-MM-DD] [--hold-until YYYY-MM-DD]
 //                   [--body TEXT] <title...>
 //                                    type (既定 work。成果物と完了条件で分ける):
 //                                      analysis 分析  成果物は結論 (問題なし / issue / Slack)。worktree を切らない。done には結論が必須
 //                                      work     作業  成果物は PR / issue / Slack 報告 (自分がするレビューも含む)。worktree を切る
 //                                      request  依頼  他者に作業・回答・レビューを依頼して待つ。--waiting-on (相手・URL) で waiting になる
 //                                      epic     epic  ユースケースごとの親。子 (--parent で指す) の完了が成果。子が残っていると done できない
-//                                      schedule スケジュール  done しない常設タスク (drop のみ)。--cron 必須。session を起動している間、CronCreate で body を cron 式どおりに実行し続ける。
-//                                               一覧では保留の下の「スケジュール」に分け、起動可能・Slack 報告には出さない。parent は持てない
 //                                    parent: 所属 epic (1 段のみ)。epic 内の順序は blocked_by で表す。子の一覧は保存せず導出する
 //                                    customer: お客さん名。プロダクト全体の作業は「全体」、未確認なら空 (Slack では「未確認」)
 //                                    summary: 機能単位の概要。epic に属さないタスクだけ Slack 報告の段落になる (epic の子は epic 単位)。空なら title
@@ -26,7 +24,7 @@
 //                                      1 復旧   アラート・脆弱性・e2e/CI などテスト復旧 (プロダクト継続に問題がある作業)
 //                                      2 優先   問い合わせ対応・レビュー確認など (待っている人がいる作業)
 //                                      3 目標   月目標・顧客約束を含む、戦略的にやるべき作業
-//                                      4 その他 約束しておらず今ではない。着手するなら目標への格上げ調整が先 (自動起動しない)
+//                                      4 その他 約束しておらず今ではない (起動の順は最後)
 //                                    日付ゲート (2 種類。前日までは一覧の通常セクションから外れ、起動・催促の提案対象にならない):
 //                                      start_on   開始日。その日まで完全停止 (「開始待ち」。launch-spec も拒否)。当日から通常のタスクに戻る
 //                                      hold_until 保留期限。その日まで保留 (「保留中」。依頼の催促をしない)。当日から「保留期限到来 (要判断)」として先頭に出す
@@ -40,7 +38,7 @@
 //                                    live, status, state, depth, parent, has_kids, last_kid, open, launchable, session_id, last_response (ISO 8601。無ければ ""),
 //                                    locator, prs}。--all-sessions は移動先 (locator) の無い session も含める (既定は locator のある session だけ。
 //                                    ただし構造全体のタスクの行は絞らない)
-//                                    --board は同じモデルの Markdown (/hadou・/bankai の実行後表示用。T3 Code の thread にそのまま貼る)。
+//                                    --board は同じモデルの Markdown (/hadou の実行後表示用。T3 Code の thread にそのまま貼る)。
 //                                    見出しは「起動済み session」「構造全体」。既定で畳む区分は件数だけ出し、--expand で全部展開する
 //                                    --board では locator が T3 Code の行はタイトルが thread へのリンク (t3-thread://。T3 は Markdown のリンクだけが移動に使える)、
 //                                    tmux の行は末尾に `tmux` の印、起動できる行は `/hadou <n>` を添える
@@ -52,12 +50,11 @@
 //                                    優先度 4 (その他) は「4 その他 N件」に畳む。番号・session・状態は出さず、段落内のタスクは依存順に並べる。日付ゲート中のタスクは末尾の「保留」の段に日付付きで分ける)
 //   claude-task tree [<epic>]        epic の子を依存順の木で表示 (省略時は未完了の全 epic)
 //   claude-task show <id>            タスクの JSON を表示 (閉じたタスクは closed/ の最小限の記録)。t3_thread_id は T3 Code の thread id (ls --json は t3_link も出す)
-//   claude-task set <id> key=value.. 変更可能キー: title type parent dir priority customer summary body blocked_by prs result cron
+//   claude-task set <id> key=value.. 変更可能キー: title type parent dir priority customer summary body blocked_by prs result
 //                                    waiting_on start_on hold_until plan_topic t3_thread_id status
 //                                    (body は起動時の最初のプロンプト。変更すると log に記録する)
 //                                    (blocked_by/prs はカンマ区切り。inbox に dir を入れると queued になる。waiting_on を入れると waiting になる)
 //                                    (start_on / hold_until は YYYY-MM-DD。空にすると外れる。変更は log に残す)
-//                                    (cron は 5 フィールドの cron 式 (ローカル時刻)。schedule 種別の実行間隔。変更は log に残す)
 //   claude-task log <id> <msg...>    ログ追記
 //   claude-task link <id> <session_id> [session_name] [t3_thread_id]
 //                                    session と紐付けて running にする (SessionStart hook が呼ぶ)
@@ -65,7 +62,7 @@
 //                                    タスク外の live session を running タスクとして取り込む
 //   claude-task done <id> [result...] / drop <id>
 //                                    完了 / 取り下げ。タスクのファイルを消し、closed/ に最小限の記録を 7 日だけ残す
-//                                    (analysis は result 必須、epic は子が残っていると拒否、schedule は done 不可で drop のみ)。
+//                                    (analysis は result 必須、epic は子が残っていると拒否)。
 //                                    result は出力に表示するだけで保存しない。残したい結論は先に plan (research-*.md) / issue / PR に書く。
 //                                    analysis の result が 100 字を超えるのに URL も plan のファイル名も含まなければ拒否する
 //                                    直後に起動可能になったタスクと done 候補の epic を表示し、タスクの repo ルートで
@@ -91,7 +88,7 @@
 //                                    その t3_thread_id を持つ未完了タスクの ID を出力 (無ければ終了コード 1)
 //   claude-task locate <id>          移動先の候補を JSON 配列で出力 (生きている session 側が先、同条件なら CLAUDE_TASK_BACKENDS の順。無ければ [])
 //                                    [{"backend":"tmux","target"} | {"backend":"t3","thread_id","link","web_link"}]
-//   claude-task focus <T-n | session_id> | --tmux <target>
+//   claude-task focus <T-n | session_id> [--open] | --tmux <target>
 //                                    移動する。<T-n> は locate の先頭、<session_id> は registry の session (タスク外でよい) の移動先へ。
 //                                    --tmux は target ("<session>:<@window>.<%pane>") を直接指定する (起動直後でまだ session が紐付いていないとき用)。
 //                                    tmux: select-window / select-pane を行い、client_activity が最大の client をその session に switch-client して
@@ -102,15 +99,40 @@
 //   claude-task session-name <title> 作業名から session 名を生成。空や長すぎる名前には UTC のミリ秒付き日時を使う。
 //   claude-task worktree-name <id> [slug]  内容に沿った worktree 名を返す。名前の重複時は UTC のミリ秒付き日時を足す。
 //                                    (work 以外と git 外の dir では worktree 指示なし)。/hadou <n> (内部で /delegate task:) はこれをそのまま使う
-//   claude-task armed <id> [<job_id>]
-//                                    schedule の CronCreate 登録の記録と点検。引数なしで登録の経過日数と再登録の要否を出し、
-//                                    <job_id> を渡すと「いま登録した」と記録する (別 session の記録は未登録扱い)
 //   claude-task prs [--close] [<id>]
 //                                    未完了タスクの PR の状態を gh で取得して JSON で出す (チーム運用に依存しない事実だけ):
 //                                    タスクごとに {id, title, session_name, live, all_merged, prs: [{ref, url, state, merged, draft, ci (pass|fail|pending|none),
 //                                    last_comments (直近 2 件の issue comment: author / at / body 先頭 1500 字)}]}。
 //                                    チーム固有のテスト報告・テスト結果など運用依存の判断は載せず、last_comments を読んだ側が判断する。
 //                                    --close は、PR がすべて merge 済みのタスクを done にして branch / worktree を片付ける (未 merge の close は報告のみ)
+//   claude-task dispatch [--slots N] [--launch] [--json]
+//                                    枠 (既定 2) まで作業タスクを起動する。既定は起動せず、枠の中のタスクと起動する候補を出すだけ (--launch で起動)。
+//                                    枠に数えるのは、session を起動してから PR が ready になるまでの作業タスク
+//                                    (PR なし・draft・PR を読めない = 枠の中。全 PR が draft でなければ枠を出る)。session の生死は問わない。
+//                                    日付ゲート中 (開始待ち / 保留中) のタスクは枠に数えない。
+//                                    候補は起動可能な作業だけ (分析・依頼・epic は自動起動しない。親 epic が開始待ちの子も外す)。
+//                                    並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順
+//   claude-task intake [--add] [--json]   入口 (local.json の intake.sources) を見て、着手できる issue をタスクに積む。--add なしは見るだけ
+//   claude-task collect --instructions <方針> [--json] | --dry-run [--json] | --holds [--json] | --release <owner/repo#N>
+//                                    PR の片付けと残件の差し戻し (回収)。PR がすべて merge 済みのタスクを done にし (生きている idle の session に完了を伝える)、
+//                                    ready (draft でない) の open な PR ごとに残件 (CI の fail、未 resolve の review thread。最後が PR 作者の返信の thread は数えない) を数えて
+//                                    担当 session に send と同じ届け方で依頼する。開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まない。待ち先 (blocked_by) が未完了のタスクは片付けだけで残件を数えない。session も thread も無ければ head branch の worktree が残る repo で起動する (1 回 1 件)。
+//                                    歯止め: 同じ残件 (head と種類・件数) に再送しない / 1 PR 3 回まで / 依頼後に log「回収: 人に残した」・1 日変化なし・
+//                                    check の hold は要確認 (残件か head が変わるまで触らない。移したときだけ Mac 通知)。状態は ~/.claude/plans/.tasks/collect-state.json。
+//                                    ~/.claude/local.json の collect.rules ([{dir, check, resolver, notes}]、dir 部分一致の最初の 1 件) で repo 固有の判定を注入する:
+//                                    check は stdin の PR の事実 (JSON) から {"residuals":[{kind,count,summary}],"hold":""} を返すコマンド、resolver は依頼で使わせる skill。
+//                                    --instructions は依頼に入れる対応の方針 (どこまで直し、何を人に残すか)。定期実行の定義 (t3/workflows/) に置き、CLI は既定の文面を持たない。
+//                                    --dry-run は送らず・閉じず・状態を書かない
+//   claude-task notify [--task T-<n>] <title> <本文> [url]   Mac に通知する。クリックで担当 session へ移る (無ければ url を開く。terminal-notifier が要る)
+//   claude-task send <id> [--spawn-dir D] [--alive-only] [--dry-run] -- <文面 | ->
+//                                    タスクの担当 session に文面を届ける。tmux で生きていれば idle のときだけ入力、T3 Code の thread があれば t3 thread send
+//                                    (実行中・聞き返し中には送らない)、どちらも無ければ --spawn-dir で新しい session を起動して渡す。
+//                                    結果を JSON で出し、届かなければ終了コード 1 (skip に busy / waiting / exited、reason に理由)
+//   claude-task stage <id> [<段> [証拠...]]
+//                                    作業タスクの段 (impl → verified → reviewed → pr → ready) を進める。引数なしで現在の段と次に要るものを出す。
+//                                    進めるのは 1 段ずつで、進めるときに確かめる: verified / reviewed は証拠の文が必須 (log に残す)、
+//                                    pr は prs がすべて open、ready は全 PR の CI が fail / pending でないこと (確かめてから draft を gh pr ready にする)。
+//                                    戻すのは自由 (修正で差分が変わったら impl に戻す)
 //   claude-task brief <id>           担当 session に注入する 1 行 (種別ごとの完了手順と親 epic)。SessionStart hook が使う
 //   claude-task id-of-session <session_id>
 //                                    session に紐付くタスク ID を出力 (無ければ空)
@@ -145,12 +167,10 @@ const LOCK_DIR = `${TASKS_DIR}/.lock`;
 const CLOSED_DIR = `${TASKS_DIR}/closed`;
 const CLOSED_KEEP_DAYS = 7;
 
-const TYPES = 'analysis work request epic schedule';
+const TYPES = 'analysis work request epic';
 const STATUSES = 'inbox queued running waiting done dropped';
 // 分析の result をそのまま通す長さの上限 (字)。超える結論は plan / issue に置かせる
 const RESULT_INLINE_MAX = 100;
-// CronCreate の再登録 (= session の再起動) を促す経過日数
-const ARMED_RENEW_DAYS = 5;
 const T3_NO_PROJECT_MSG = 'No T3 Code project matches';
 
 // bash の文字数 (${#var}) と [^A-Za-z0-9] の置換はロケール依存 (UTF-8 なら文字単位、C ならバイト単位)
@@ -446,7 +466,7 @@ function callerTag() {
   return env.CLAUDE_CODE_SESSION_ID ? ` (from session ${cpSlice(env.CLAUDE_CODE_SESSION_ID, 0, 8)})` : '';
 }
 
-// title は /bankai の報告でタスクを呼ぶ名前。日本語 10-30 字の目安を外れたら警告だけ出す
+// title は報告でタスクを呼ぶ名前。日本語 10-30 字の目安を外れたら警告だけ出す
 // (adopt の仮タイトルは session 名になるため拒否はしない)
 function warnTitle(t) {
   const n = cpLen(t);
@@ -467,8 +487,8 @@ function norm(t) {
   return {
     ...t,
     type: alt(t.type, 'work'), parent: alt(t.parent, ''), result: alt(t.result, ''), waiting_on: alt(t.waiting_on, ''),
-    start_on: alt(t.start_on, ''), hold_until: alt(t.hold_until, ''), cron: alt(t.cron, ''), armed: alt(t.armed, {}),
-    kids_done: alt(t.kids_done, 0), t3_thread_id: alt(t.t3_thread_id, ''),
+    start_on: alt(t.start_on, ''), hold_until: alt(t.hold_until, ''),
+    kids_done: alt(t.kids_done, 0), t3_thread_id: alt(t.t3_thread_id, ''), stage: alt(t.stage, ''),
   };
 }
 const readTask = id => norm(readJson(taskFile(id)));
@@ -483,7 +503,7 @@ function taskField(id, k) {
 }
 
 function checkType(t) {
-  if (!TYPES.split(' ').includes(t)) die(`type は ${TYPES} のいずれか (analysis 分析 / work 作業 / request 依頼 / epic / schedule スケジュール)`);
+  if (!TYPES.split(' ').includes(t)) die(`type は ${TYPES} のいずれか (analysis 分析 / work 作業 / request 依頼 / epic)`);
 }
 
 // parent は epic に限り、epic 自身は parent を持てない (1 段のみ)
@@ -494,13 +514,6 @@ function checkParent(id, type, parent) {
   const pt = taskField(parent, 'type');
   if (pt !== 'epic') die(`parent は epic のみ: ${parent} は ${pt}`);
   if (type === 'epic') die('epic は parent を持てません (epic は 1 段のみ)');
-  if (type === 'schedule') die('schedule は parent を持てません (常設のため epic の完了には含めない)');
-}
-
-// cron 式は 5 フィールド (M H DoM Mon DoW)。構文の厳密な検証は CronCreate に任せ、形だけ確認する
-function checkCron(c) {
-  if (!c) return;
-  if (!new RegExp(`^[^${WS}]+([${WS}]+[^${WS}]+){4}$`).test(c)) die(`cron は 5 フィールド (M H DoM Mon DoW) で指定します: ${c}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -714,7 +727,7 @@ function dshort(d, td) {
 // 日付ゲート (保存した start_on / hold_until と今日から導出)。ISO 形式なので文字列比較でよい
 //   start: 開始日前 (完全停止)  hold: 保留期限前 (催促しない)  due: 保留期限到来 (要判断。hold_until を外すか done するまで残る)
 function gateOf(t, td) {
-  if (t.status === 'done' || t.status === 'dropped' || t.type === 'schedule') return '';
+  if (t.status === 'done' || t.status === 'dropped') return '';
   if (t.start_on !== '' && cmp(t.start_on, td) > 0) return 'start';
   if (t.hold_until !== '' && cmp(t.hold_until, td) > 0) return 'hold';
   if (t.hold_until !== '') return 'due';
@@ -758,7 +771,6 @@ async function enriched({ repos = 'all' } = {}) {
     const s = live.find(l => jqEq(l.sessionId, t.session_id ?? null)) ?? null;
     const kids = tasks.filter(x => jqEq(x.parent, t.id)).map(x => x.id);
     const done = x => x === 'done' || x === 'dropped';
-    const a = t.armed;
     return {
       ...t,
       live: t.session_id === '' ? '' : s ? s.status : 'exited',
@@ -771,9 +783,6 @@ async function enriched({ repos = 'all' } = {}) {
       kids_open: kids.filter(k => !done(st.get(k))),
       repo: t.dir === '' ? '' : alt(rmap.get(t.dir), ''),
       group: t.dir === '' ? '' : groupOf(t.dir, gmap),
-      // schedule の CronCreate 登録からの経過日数 (7 日で失効。登録した session が今の session のときだけ)
-      armed_days: (t.type === 'schedule' && alt(a?.session, '') !== '' && jqEq(a.session, t.session_id) && !isNull(a.epoch) && a.epoch !== false)
-        ? Math.floor((nowe - a.epoch) / 86400) : null,
       t3_link: t.t3_thread_id !== '' && t3env !== '' ? `t3-thread://v2/${t3env}/${t.t3_thread_id}` : '',
       // 移動先 (locate の先頭と同じ。移動できなければ null)。session_alive / session_cwd は GUI の表示用
       locator: locators(s, t.t3_thread_id, t3env, order, liveThread(s, threads))[0] ?? null,
@@ -808,10 +817,10 @@ async function enriched({ repos = 'all' } = {}) {
 function plabel(p) { return { 1: '1 復旧', 2: '2 優先', 3: '3 目標', 4: '4 その他' }[ts(p)] ?? ('P' + ts(p)); }
 function tlabel(t) {
   if (typeof t !== 'string') return t;
-  return alt({ analysis: '🔍 分析', work: '🔧 作業', request: '📨 依頼', epic: '📦 epic', schedule: '⏰ スケジュール' }[t], t);
+  return alt({ analysis: '🔍 分析', work: '🔧 作業', request: '📨 依頼', epic: '📦 epic' }[t], t);
 }
 function typeLabel(t) {
-  return { analysis: '分析', request: '依頼', epic: 'epic', schedule: 'スケジュール' }[t] ?? '作業';
+  return { analysis: '分析', request: '依頼', epic: 'epic' }[t] ?? '作業';
 }
 const titlesOf = tasks => new Map(tasks.map(t => [t.id, t.title]));
 const titleOr = (titles, id) => alt(titles.get(id), id);
@@ -838,14 +847,6 @@ function stateOf(t, titles) {
   const bl = t.blocking.map(b => '「' + s0(titleOr(titles, b)) + '」').join('・') + ' 待ち';
   const blk = t.blocking.length > 0;
   // running でも blocked_by が未完了なら補足に待ち先を出す (session が先に動いていても依存は残っている)
-  if (t.type === 'schedule') {
-    // 常設のスケジュール。session が生きている間だけ実行されるため、状態は稼働中 / 停止中の 2 つだけ (保留の下に並べる)
-    if (t.status === 'running' && LIVE_ON.includes(t.live)) {
-      return [4.7, '稼働中', s0(t.cron) + (t.armed_days !== null && t.armed_days >= 5
-        ? ` ⚠ 登録 ${ts(t.armed_days)} 日前: 7 日で失効するので session を再起動` : '')];
-    }
-    return [4.7, '停止中', `/hadou ${ltrim(t.id, 'T-')} で起動`];
-  }
   if (t.status === 'running' && (t.live === 'idle' || t.live === 'waiting')) return [0, '返事待ち', blk ? bl : ''];
   if (t.status === 'running' && t.live !== 'exited' && t.live !== '') return [2, '実行中', blk ? bl : ''];
   if (t.gate === 'due') return [0, '保留期限到来 (要判断)', t.gate_note];
@@ -857,7 +858,6 @@ function stateOf(t, titles) {
   if ((t.status === 'queued' || t.status === 'inbox') && blk) return [4, 'ブロック中', bl];
   // epic の「起動可能」は着手可ではなく、振り分け・進捗の親 session が未起動という意味なので分ける
   if (t.type === 'epic' && t.status === 'queued') return [3.2, '親 session 未起動', `/hadou ${ltrim(t.id, 'T-')} で起動`];
-  if (t.status === 'queued' && t.priority === 4) return [3.5, '保留 (着手するなら目標へ格上げ)', ''];
   if (t.status === 'queued') return [3, '起動可能', ''];
   if (t.status === 'inbox') return [5, 'inbox (dir 未定)', ''];
   if (t.status === 'done') return [6, '完了', ''];
@@ -886,10 +886,10 @@ function rel(t, titles) {
 // ---------------------------------------------------------------------------
 function cmdAdd(args, { quiet = false } = {}) {
   let dir = '', priority = '', blocked = '', body = '', customer = '', summary = '', type = 'work', parent = '';
-  let waitingOn = '', startOn = '', holdUntil = '', cron = '';
+  let waitingOn = '', startOn = '', holdUntil = '';
   const opts = {
     '--type': v => { type = v; }, '--parent': v => { parent = v; }, '--waiting-on': v => { waitingOn = v; },
-    '--start-on': v => { startOn = v; }, '--hold-until': v => { holdUntil = v; }, '--cron': v => { cron = v; },
+    '--start-on': v => { startOn = v; }, '--hold-until': v => { holdUntil = v; },
     '--dir': v => { dir = v; }, '--priority': v => { priority = v; }, '--blocked-by': v => { blocked = v; },
     '--body': v => { body = v; }, '--customer': v => { customer = v; }, '--summary': v => { summary = v; },
   };
@@ -915,11 +915,6 @@ function cmdAdd(args, { quiet = false } = {}) {
   if (!/^[1-4]$/.test(priority)) die('add: priority は 1-4 (1 復旧 / 2 優先 / 3 目標 / 4 その他)');
   checkDate('--start-on', startOn);
   checkDate('--hold-until', holdUntil);
-  checkCron(cron);
-  if (type === 'schedule') {
-    if (!cron) die('add: schedule は --cron が必須です (例: --cron "7 9 * * 1-5")');
-    if (waitingOn) die('add: schedule は --waiting-on を持てません');
-  } else if (cron) die('add: --cron は schedule 種別だけです');
   if (!body) body = title;
   if (dir) {
     if (!isDir(expandDir(dir))) die(`add: dir が存在しません: ${dir}`);
@@ -939,7 +934,7 @@ function cmdAdd(args, { quiet = false } = {}) {
   writeJson(taskFile(id), {
     id, type, parent, title, status, dir, priority: Number(priority),
     customer, summary,
-    blocked_by: blockedArr, waiting_on: waitingOn, start_on: startOn, hold_until: holdUntil, cron,
+    blocked_by: blockedArr, waiting_on: waitingOn, start_on: startOn, hold_until: holdUntil,
     result: '', session_name: '', session_id: '', t3_thread_id: '', prs: [], plan_topic: '',
     body, log: [{ at, msg: 'add' + callerTag() }], created: at, updated: at,
   });
@@ -969,7 +964,6 @@ function cmdSet(id, kvs) {
           const kids = childrenOf(id);
           if (kids.length) die(`set: 子を持つ epic は種別を変えられません (子: ${kids.join(',')})`);
         }
-        if (val === 'schedule' && taskField(id, 'parent')) die('set: parent を持つタスクは schedule にできません (先に parent= で外す)');
         updateTask(id, (t, at) => { pushLog(t, at, 'type: ' + s0(alt(t.type, 'work')) + ' -> ' + val); t.type = val; });
         break;
       }
@@ -993,10 +987,6 @@ function cmdSet(id, kvs) {
         // 日付ゲート。空で外す。旧値は log に残す
         checkDate(key, val);
         updateTask(id, (t, at) => { pushLog(t, at, `${key}: ` + s0(alt(t[key], '')) + ' -> ' + val); t[key] = val; });
-        break;
-      case 'cron':
-        checkCron(val);
-        updateTask(id, (t, at) => { pushLog(t, at, 'cron: ' + s0(alt(t.cron, '')) + ' -> ' + val); t.cron = val; });
         break;
       case 'plan_topic':
         updateTask(id, t => { t.plan_topic = val; });
@@ -1510,6 +1500,21 @@ function focusTmux(target) {
     die(`focus: tmux switch-client が失敗しました (client: ${cname}, session: ${sess})`);
   }
   out(toJSON({ backend: 'tmux', target, client_tty: cname, client_pid: JSON.parse(cpid) }, false));
+  return cpid;
+}
+
+// pid の親をたどり、最初に見つかったアプリ (.app) を前面に出す (tmux の client が動いている端末アプリ)
+function raiseAppOf(pid) {
+  let p = String(pid);
+  for (let i = 0; i < 12 && /^[0-9]+$/.test(p) && p !== '0' && p !== '1'; i++) {
+    const r = run('/bin/ps', ['-o', 'ppid=,comm=', '-p', p]);
+    if (r.code !== 0) return;
+    const m = chomp(r.stdout).trim().match(/^([0-9]+)\s+(.*)$/);
+    if (!m) return;
+    const app = m[2].match(/^(.*?\.app)\//);
+    if (app) { run('/usr/bin/open', ['-a', app[1]]); return; }
+    p = m[1];
+  }
 }
 
 // 移動する。<T-n> はタスクの locate の先頭、<session_id> は registry の session の移動先、--tmux <target> は target を直接指定する
@@ -1537,12 +1542,21 @@ function cmdFocus(args) {
     err(`claude-task: focus: ${what} の移動先がありません (session が生きていない / tmux でも T3 Code でも動いていない)`);
     process.exit(1);
   }
-  if (loc.backend === 'tmux') focusTmux(chomp(jqRaw(loc.target)));
-  else out(toJSON({ backend: loc.backend, thread_id: loc.thread_id ?? null, link: loc.link ?? null, web_link: loc.web_link ?? null }, false));
+  const open = args.includes('--open');
+  if (loc.backend === 'tmux') {
+    const cpid = focusTmux(chomp(jqRaw(loc.target)));
+    if (open && cpid) raiseAppOf(cpid);
+  } else {
+    out(toJSON({ backend: loc.backend, thread_id: loc.thread_id ?? null, link: loc.link ?? null, web_link: loc.web_link ?? null }, false));
+    if (open) {
+      if (!loc.web_link) { err('claude-task: focus: thread のリンクを作れません (environment id 未設定?)'); process.exit(1); }
+      run('/usr/bin/open', [loc.web_link]);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
-// brief / armed / prs
+// brief / prs
 // ---------------------------------------------------------------------------
 // 作業タスクの完走に使う skill を、個人ローカルの設定 (LOCAL_CONFIG の workRunner) から引く。
 // rules は上から順に、タスクの dir が rule.dir を含む最初の 1 件を採用する (Plan Group の mapping と同じ照合)。
@@ -1572,16 +1586,6 @@ function cmdBrief(id) {
       case 'request':
         msg += `依頼を送ったら \`claude-task set ${id} waiting_on=<相手・依頼先 URL>\`、返答を得たら \`claude-task done ${id} <返答の要旨か URL>\``;
         break;
-      case 'schedule': {
-        const cron = taskField(id, 'cron'), topic = taskField(id, 'plan_topic');
-        msg += `done しない常設のスケジュール (閉じるのは \`claude-task drop ${id}\` だけ)。cron \`${cron || '未設定'}\` で定期実行し続ける。`;
-        msg += `状態の正は plan \`research-${topic || '<topic>'}.md\``;
-        if (!topic) msg += `(未作成。作業 dir の plan group に frontmatter 付きで作り、\`claude-task set ${id} plan_topic=<topic>\` で紐付ける)`;
-        msg += '。節は「現在の状態」(毎回上書き) と「履歴」(変化・判断・申し送りだけを既存の項目へ統合し、長くなれば古い項目を要約して圧縮。実行ごとの経過を書き足さない)。';
-        msg += `登録は \`CronCreate\` (cron \`${cron || `<claude-task set ${id} cron=... で先に決める>`}\`、recurring) 1 本で、prompt は「[${id} 定期実行] plan (\`claude-task show ${id}\` の plan_topic の research-*.md) の現在の状態を読み、\`claude-task show ${id}\` の body を実行し、現在の状態を上書き、変化・判断・申し送りだけを履歴へ統合する」。body は毎回 show で読むので、変更しても再登録は要らない。`;
-        msg += `登録したら \`claude-task armed ${id} <job_id>\` で記録する。CronCreate は session 内のみ・REPL が idle のときだけ発火し、recurring は 7 日で失効する。失効の対処は session の再起動 (起動時にこの手順で再登録される) で、一覧に「登録 N 日前」が出る。まず今 \`CronList\` と \`claude-task armed ${id}\` で現状を確認してから登録する`;
-        break;
-      }
       case 'epic':
         msg += `epic の親 session。\`claude-task tree ${id}\` で子と依存を把握し、子は \`/hadou parent: ${id} <依頼文>\` で積み、起動は \`/hadou <n>\` をユーザーに提案する (自分では実装しない)。子がすべて終わったら \`claude-task done ${id}\``;
         break;
@@ -1597,26 +1601,30 @@ function cmdBrief(id) {
   } catch (e) { jqFail(e); }
 }
 
-// CronCreate の登録は session のメモリにしか無く 7 日で失効するため、いつ・どの session が登録したかをタスクに記録し、
-// 再登録 (= session の再起動) の要否 (経過 ARMED_RENEW_DAYS 日以上、または別 session の記録) を script で決める。CronList の実態確認は session 側の仕事
-function cmdArmed(id, job) {
-  requireTask(id);
-  if (taskField(id, 'type') !== 'schedule') die(`armed: ${id} は schedule ではありません`);
-  const sess = env.CLAUDE_CODE_SESSION_ID || '';
-  if (job) {
-    lock();
-    const e = epochNow();
-    updateTask(id, (t, at) => { t.armed = { job, at, epoch: e, session: sess }; pushLog(t, at, 'armed ' + job); });
-    return;
-  }
-  const a = alt(readTask(id).armed, null);
-  const len = a === null ? 0 : typeof a === 'object' ? Object.keys(a).length : cpLen(ts(a));
-  if (a === null || len === 0) out('未登録 → 登録が要る');
-  else if (!jqEq(a.session, sess)) out(`別 session (${typeof a.session === 'string' ? cpSlice(a.session, 0, 8) : 'null'}) の登録記録 → このセッションには無いので登録が要る`);
-  else {
-    const days = Math.floor((epochNow() - a.epoch) / 86400);
-    out(`job=${ts(a.job)} 登録 ${days} 日前 → ${days >= ARMED_RENEW_DAYS ? '7 日で失効するので session の再起動が要る' : 'OK'}`);
-  }
+// PR 1 本の事実を gh で取る (prs / dispatch が共有)
+const PR_FAIL = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
+async function viewPr(ref) {
+  const verdict = c => alt(c.conclusion, '') !== '' ? c.conclusion : alt(c.state, '');
+  const FAIL = PR_FAIL;
+  const h = ref.indexOf('#');
+  const repo = h < 0 ? ref : ref.slice(0, h), num = h < 0 ? ref : ref.slice(ref.lastIndexOf('#') + 1);
+  // JSON は stdout だけから読む (gh は成功時も stderr に案内文を出すことがある)。読めない PR はその PR の error にして、他の PR は続ける
+  const r = await runAsync('gh', ['pr', 'view', num, '--repo', repo, '--json', 'state,url,title,mergedAt,isDraft,statusCheckRollup,comments']);
+  if (r.code !== 0) return { ref, error: chomp(r.stderr) || chomp(r.stdout) };
+  let pr;
+  try { pr = JSON.parse(r.stdout); } catch (e) { return { ref, error: `gh の出力を JSON として読めません: ${e.message}` }; }
+  const c = alt(pr.statusCheckRollup, []);
+  let ci;
+  if (!c.length) ci = 'none';
+  else if (c.some(x => FAIL.includes(verdict(x)))) ci = 'fail';
+  else if (c.some(x => (alt(x.status, '') !== '' && x.status !== 'COMPLETED') || ['PENDING', 'EXPECTED'].includes(verdict(x)))) ci = 'pending';
+  else ci = 'pass';
+  return {
+    ref, url: pr.url ?? null, title: pr.title ?? null, state: pr.state ?? null, merged: !isNull(pr.mergedAt), draft: pr.isDraft ?? null, ci,
+    last_comments: alt(pr.comments, []).slice(-2).map(m => ({
+      author: alt(m.author?.login, ''), at: m.createdAt ?? null, body: typeof m.body === 'string' ? cpSlice(m.body, 0, 1500) : null,
+    })),
+  };
 }
 
 // 未完了タスクの PR の状態 (state / merge / CI / 直近 2 コメント) を JSON で出す。判断はチーム運用に依存しない事実だけに限る
@@ -1633,29 +1641,6 @@ async function cmdPrs(args) {
   if (!commandV('gh')) die('prs: gh が必要です');
   const e = await enriched({ repos: 'none' });
   const tasks = e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped' && (t.prs ?? []).length > 0 && (target === '' || t.id === target));
-  const verdict = c => alt(c.conclusion, '') !== '' ? c.conclusion : alt(c.state, '');
-  const FAIL = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
-  const viewPr = async ref => {
-    const h = ref.indexOf('#');
-    const repo = h < 0 ? ref : ref.slice(0, h), num = h < 0 ? ref : ref.slice(ref.lastIndexOf('#') + 1);
-    // JSON は stdout だけから読む (gh は成功時も stderr に案内文を出すことがある)。読めない PR はその PR の error にして、他の PR は続ける
-    const r = await runAsync('gh', ['pr', 'view', num, '--repo', repo, '--json', 'state,url,title,mergedAt,isDraft,statusCheckRollup,comments']);
-    if (r.code !== 0) return { ref, error: chomp(r.stderr) || chomp(r.stdout) };
-    let pr;
-    try { pr = JSON.parse(r.stdout); } catch (e) { return { ref, error: `gh の出力を JSON として読めません: ${e.message}` }; }
-    const c = alt(pr.statusCheckRollup, []);
-    let ci;
-    if (!c.length) ci = 'none';
-    else if (c.some(x => FAIL.includes(verdict(x)))) ci = 'fail';
-    else if (c.some(x => (alt(x.status, '') !== '' && x.status !== 'COMPLETED') || ['PENDING', 'EXPECTED'].includes(verdict(x)))) ci = 'pending';
-    else ci = 'pass';
-    return {
-      ref, url: pr.url ?? null, title: pr.title ?? null, state: pr.state ?? null, merged: !isNull(pr.mergedAt), draft: pr.isDraft ?? null, ci,
-      last_comments: alt(pr.comments, []).slice(-2).map(m => ({
-        author: alt(m.author?.login, ''), at: m.createdAt ?? null, body: typeof m.body === 'string' ? cpSlice(m.body, 0, 1500) : null,
-      })),
-    };
-  };
   const result = await Promise.all(tasks.map(async t => {
     const prs = await Promise.all(words(t.prs.map(jqRaw)).map(viewPr));
     return { id: t.id, title: t.title, session_name: t.session_name, live: t.live, all_merged: prs.every(p => p.merged === true), prs };
@@ -1668,6 +1653,685 @@ async function cmdPrs(args) {
     }
   }
   out(toJSON(result));
+}
+
+// ---------------------------------------------------------------------------
+// dispatch: 枠まで作業タスクを起動する (解放)
+// ---------------------------------------------------------------------------
+// 枠に数えるのは「session を起動してから PR が ready になるまで」の作業 (work) タスク。出入りは PR だけで決める:
+//   PR が無い / draft の PR がある / PR を読めない → 枠の中。全 PR が draft でない → 枠を出る
+// 聞き返しで止まった session も、session が終了したものも、PR が ready になるまで枠を持つ (先に答える・片付ける圧にする)。
+// 候補は起動可能 (queued・未ブロック・日付ゲート外) な作業だけ。成果物が PR でない種別 (分析・依頼・epic) は自動起動しない。
+// 親 epic が開始待ちの子は候補から外す (日付ゲートは親から引き継がれないため、ここで止める)。
+// 並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順。優先度は順だけを決める
+const DISPATCH_SLOTS = 2;
+async function dispatchPlan(slots) {
+  const e = await enriched({ repos: 'none' });
+  const open = e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped');
+  const byId = new Map(open.map(t => [t.id, t]));
+  const tnum = t => Number(ltrim(ts(t.id), 'T-'));
+  const brief = t => ({ id: t.id, title: t.title, priority: t.priority, parent: t.parent });
+  const stg = t => t.stage === '' ? 'impl' : t.stage;
+
+  // 日付ゲート中 (開始待ち / 保留中) は意図して止めているので枠に数えない (保留期限が到来したものは数える)
+  const started = open.filter(t => t.type === 'work' && t.status === 'running' && t.gate !== 'start' && t.gate !== 'hold');
+  const needGh = started.some(t => (t.prs ?? []).length > 0);
+  if (needGh && !commandV('gh')) die('dispatch: gh が必要です');
+  const occupying = (await Promise.all(started.map(async t => {
+    const refs = words((t.prs ?? []).map(jqRaw));
+    if (!refs.length) return { ...brief(t), live: t.live, stage: stg(t), prs: [], reason: 'PR なし' };
+    const prs = (await Promise.all(refs.map(viewPr))).map(p => ({ ref: p.ref, state: p.state ?? null, draft: p.draft ?? null, ...(p.error ? { error: p.error } : {}) }));
+    if (prs.some(p => p.error)) return { ...brief(t), live: t.live, stage: stg(t), prs, reason: 'PR を読めない' };
+    if (prs.some(p => p.draft === true)) return { ...brief(t), live: t.live, stage: stg(t), prs, reason: 'draft' };
+    return null;
+  }))).filter(x => x !== null);
+  const sortKey = t => [t.priority, tnum(t)];
+  occupying.sort((a, b) => cmp(sortKey(a), sortKey(b)));
+
+  const dependents = id => open.filter(x => (x.blocking ?? []).includes(id)).length;
+  const parentGated = t => t.parent !== '' && byId.get(t.parent)?.gate === 'start';
+  const candidates = sortBy(
+    open.filter(t => t.type === 'work' && t.status === 'queued' && t.blocking.length === 0 && t.gate === '' && !parentGated(t)),
+    t => [t.priority, -dependents(t.id), tnum(t)]);
+  const free = Math.max(0, slots - occupying.length);
+  return {
+    slots, used: occupying.length, free,
+    occupying,
+    picks: candidates.slice(0, free).map(t => ({ ...brief(t), dependents: dependents(t.id) })),
+    waiting: candidates.length - Math.min(free, candidates.length),
+  };
+}
+
+async function cmdDispatch(args) {
+  let slots = DISPATCH_SLOTS, launch = false, json = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--launch') launch = true;
+    else if (args[i] === '--json') json = true;
+    else if (args[i] === '--slots') {
+      const v = args[++i];
+      if (!/^[0-9]+$/.test(v ?? '')) die('dispatch: --slots は 0 以上の整数');
+      slots = Number(v);
+    } else die(`dispatch: 不明な引数 ${args[i]}`);
+  }
+  const plan = await dispatchPlan(slots);
+  if (launch) {
+    // launch は失敗時に終了するため、1 件ずつ別プロセスで呼ぶ (1 件の失敗で残りを止めない)
+    plan.launched = plan.picks.map(p => {
+      const r = run(process.execPath, [SCRIPT, 'launch', ts(p.id)]);
+      if (r.code !== 0) return { id: p.id, error: chomp(r.stderr) || chomp(r.stdout) };
+      try { return JSON.parse(r.stdout); } catch { return { id: p.id, error: `launch の出力を読めません: ${chomp(r.stdout)}` }; }
+    });
+  }
+  if (json) { out(toJSON(plan)); return; }
+  const line = t => `  ${pad(ts(t.id), 6)}  ${pad(plabel(t.priority), 8)}  ${t.title}`;
+  const L = [`${launch ? `[${now()}] ` : ''}枠 ${plan.used}/${plan.slots} (空き ${plan.free})`];
+  if (plan.occupying.length) {
+    L.push('', '■ 枠の中 (PR が ready になるまで)');
+    for (const t of plan.occupying) L.push(`${line(t)}  — ${t.reason} · 段 ${t.stage}${t.live ? ` · session ${t.live}` : ''}`);
+  }
+  L.push('', launch ? '■ 起動した' : '■ 起動する (--launch で実行)');
+  if (!plan.picks.length) L.push(plan.free === 0 ? '  (空きなし)' : '  (候補なし)');
+  for (const t of plan.picks) {
+    const res = launch ? plan.launched.find(x => x.id === t.id) : null;
+    L.push(line(t) + (res ? (res.error ? `  — 失敗: ${res.error}` : `  — ${res.backend ?? ''}${res.existing ? ' (既存)' : ''}`) : ''));
+  }
+  if (plan.waiting > 0) L.push('', `ほかに起動可能な作業 ${plan.waiting} 件`);
+  out(L.join('\n'));
+}
+
+// ---------------------------------------------------------------------------
+// intake: 入口を見て、着手できるものをタスクに積む (見つけて積む)
+// ---------------------------------------------------------------------------
+// 積むだけで起動しない (起動は dispatch)。着手してよいかの判定は入口の側が持ち (label を付ける別の仕組み)、ここは label を読むだけ。
+// 注入 (~/.claude/local.json の intake.sources = [{name, repo, dir, label, exclude_labels, assignee, limit, priority, customer, request}]、intake.max = 上限):
+//   repo の open issue のうち label が付いたものを古い順に見て、limit 件 (既定 1) まで積む
+//   request はタスクの依頼文の雛形 ({ref} {url} {title} を置き換える)。積んだら assignee を issue に付ける (元への印)
+//   上限 (intake.max、既定 50): 起動可能なタスク (一覧の「起動可能」と同じ数え方) が上限に達していれば、消化されるまで積まない。人が積む分 (add) には上限が無い
+// 積まないもの: 他の人が assign 済み / exclude_labels が付いている / 子 issue を持つ / PR が紐づいている (open か merge 済み) / 同じ issue のタスクが残っている
+const INTAKE_MARK = '元の issue: ';
+function intakeSources() {
+  let c;
+  try { c = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).intake; } catch { return []; }
+  return (Array.isArray(c?.sources) ? c.sources : []).filter(s => s && typeof s.repo === 'string' && typeof s.label === 'string' && typeof s.dir === 'string');
+}
+function ghJson(args) {
+  const r = run('gh', args);
+  if (r.code !== 0) return { error: chomp(r.stderr).split('\n').at(-1) || `gh ${args[0]} ${args[1]} が失敗` };
+  try { return { value: JSON.parse(r.stdout) }; } catch { return { error: 'gh の出力を読めません' }; }
+}
+// issue を積まない理由 ('' なら積んでよい)
+function intakeSkipReason(s, issue, tasks) {
+  const others = (issue.assignees ?? []).map(a => a.login).filter(l => l !== s.assignee);
+  if (others.length) return '他の人が assign 済み';
+  const ex = new Set(Array.isArray(s.exclude_labels) ? s.exclude_labels : []);
+  if ((issue.labels ?? []).some(l => ex.has(l.name))) return '除外 label あり';
+  const ref = `${s.repo}#${issue.number}`;
+  const mentions = t => [t.body ?? '', ...(t.prs ?? [])].some(x => x.includes(issue.url) || new RegExp(`${ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9])`).test(x));
+  if (tasks.some(mentions)) return 'タスクあり';
+  let d = ghJson(['issue', 'view', String(issue.number), '-R', s.repo, '--json', 'closedByPullRequestsReferences,subIssuesSummary']);
+  if (d.error) d = ghJson(['issue', 'view', String(issue.number), '-R', s.repo, '--json', 'closedByPullRequestsReferences']);
+  if (d.error) return `読めない (${d.error})`;
+  if ((d.value.subIssuesSummary?.total ?? 0) > 0) return '子 issue あり';
+  for (const p of d.value.closedByPullRequestsReferences ?? []) {
+    const st = p.url ? ghJson(['pr', 'view', p.url, '--json', 'state']) : { error: 'url なし' };
+    if (st.error) return `PR を読めない (${st.error})`;
+    if (st.value.state !== 'CLOSED') return 'PR あり';
+  }
+  return '';
+}
+// issue の title からタスクの title を作る (先頭の絵文字・記号・[...] を落とし、30 字まで)
+function intakeTitle(t) {
+  const s = t.replace(/^(?:[^\p{L}\p{N}]+|\[[^\]]*\])+/u, '').trim() || t.trim();
+  const c = [...s];
+  if (c.length <= 30) return s;
+  // 30 字を超えるときは、10 字目以降の最後の区切りで切る (無ければ 30 字)
+  const cut = c.slice(0, 30).reduce((at, ch, i) => (i >= 10 && /[\s、。,(（「:：]/.test(ch) ? i : at), 30);
+  return c.slice(0, cut).join('').trim();
+}
+async function cmdIntake(args) {
+  let add = false, json = false;
+  for (const a of args) {
+    if (a === '--add') add = true;
+    else if (a === '--json') json = true;
+    else die(`intake: 不明な引数 ${a}`);
+  }
+  const sources = intakeSources();
+  const R = { added: [], picked: [], none: [], errors: [] };
+  const tasks = loadTasks();
+  let max = 50;
+  try { const m = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).intake?.max; if (Number.isInteger(m) && m >= 0) max = m; } catch { /* 既定のまま */ }
+  const e = await enriched({ repos: 'none' });
+  let room = max - e.tasks.filter(t => t.status === 'queued' && t.type !== 'epic' && t.blocking.length === 0).length;
+  for (const s of sources) {
+    const name = s.name || s.repo;
+    const list = ghJson(['issue', 'list', '-R', s.repo, '--state', 'open', '--label', s.label, '--limit', '100', '--json', 'number,title,labels,assignees,createdAt,url']);
+    if (list.error) { R.errors.push({ source: name, error: list.error }); continue; }
+    if (room <= 0) { R.none.push({ source: name, total: list.value.length, skipped: { [`起動可能が上限 ${max} 件に達している`]: '' } }); continue; }
+    const limit = Math.min(Number.isInteger(s.limit) && s.limit > 0 ? s.limit : 1, room);
+    const skipped = {};
+    let n = 0;
+    for (const issue of list.value.sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+      if (n >= limit) break;
+      const why = intakeSkipReason(s, issue, tasks);
+      if (why) { skipped[why] = (skipped[why] ?? 0) + 1; continue; }
+      n++;
+      const ref = `${s.repo}#${issue.number}`;
+      const title = intakeTitle(issue.title);
+      const fill = x => x.replaceAll('{ref}', ref).replaceAll('{url}', issue.url).replaceAll('{title}', issue.title);
+      const body = `${fill(typeof s.request === 'string' && s.request ? s.request : '{ref} を実装して PR を出す。')}\n\n${INTAKE_MARK}${issue.url}\n${issue.title}`;
+      const item = { source: name, ref, url: issue.url, title };
+      if (!add) { R.picked.push(item); continue; }
+      const r = run(process.execPath, [SCRIPT, 'add', '--type', 'work', '--dir', s.dir, '--priority', String(s.priority ?? 4),
+        ...(s.customer ? ['--customer', s.customer] : []), '--body', body, '--', title]);
+      const id = (r.stdout.match(/T-[0-9]+/) ?? [''])[0];
+      if (r.code !== 0 || !id) { R.errors.push({ source: name, error: `${ref}: 積めない (${chomp(r.stderr).split('\n').at(-1)})` }); continue; }
+      tasks.push({ body, prs: [] });
+      room--;
+      // 元への印。付けられなくても積んだタスクは残す (次回は「タスクあり」で二重に積まない)
+      const marked = s.assignee ? run('gh', ['issue', 'edit', String(issue.number), '-R', s.repo, '--add-assignee', s.assignee]) : { code: 0 };
+      R.added.push({ ...item, id, marked: marked.code === 0 });
+    }
+    if (n === 0) R.none.push({ source: name, total: list.value.length, skipped });
+  }
+  const L = [];
+  const head = [];
+  if (R.added.length) head.push(`積んだ ${R.added.length} 件`);
+  if (R.picked.length) head.push(`積める ${R.picked.length} 件 (--add で積む)`);
+  if (R.none.length) head.push(`候補なし ${R.none.length} 入口`);
+  if (R.errors.length) head.push(`読めない ${R.errors.length} 件`);
+  L.push(`${add ? `[${now()}] ` : ''}${head.join('、') || (sources.length ? '対象なし' : '入口の設定なし (local.json の intake.sources)')}`);
+  for (const a of [...R.added, ...R.picked]) L.push(`  ${a.source}: ${a.id ? `${a.id} ` : ''}${a.title} — ${a.url}${a.marked === false ? ' (assign できず)' : ''}`);
+  for (const x of R.none) L.push(`  ${x.source}: 候補なし (label 付き ${x.total} 件${Object.entries(x.skipped).map(([k, v]) => `、${k}${v === '' ? '' : ` ${v}`}`).join('')})`);
+  for (const e of R.errors) L.push(`  ${e.source}: ${e.error}`);
+  const text = L.join('\n');
+  out(json ? toJSON({ ...R, text }) : text);
+  if (R.errors.length) process.exitCode = 1;
+}
+
+// ---------------------------------------------------------------------------
+// send: タスクの担当 session に文面を届ける (回収と秘書が共有する)
+// ---------------------------------------------------------------------------
+// 届け方は session の状態で選ぶ。届けられなければ理由を返し、呼び出し側が次回に回すか人に回すかを決める:
+//   tmux で生きている       idle なら send-keys で入力する。busy / waiting (聞き返し・承認待ち) には送らない
+//   T3 Code の thread がある  t3 thread send (終了した session でも thread が続きを起こす)。実行中・聞き返し中には送らない
+//                           (聞き返し中の thread に送ると、その答えとして扱われるため)
+//   どちらも無い             spawnDir があればそこで新しい session を起動して渡す (--task で紐付ける)。無ければ届け先なし
+// aliveOnly は生きている session にだけ届ける (完了の連絡など、終わった session を起こすほどではないもの)
+function threadState(bin, tid) {
+  const r = run(bin, ['thread', 'show', '--json', '--messages', '1', tid]);
+  if (r.code !== 0) return { error: chomp(r.stderr) || chomp(r.stdout) || `exit ${r.code}` };
+  try {
+    const th = JSON.parse(r.stdout).thread ?? {};
+    return { status: alt(th.status, ''), running: !isNull(th.activeRunId ?? null), pending: Number(th.pendingRequestCount ?? 0), archived: th.archived === true };
+  } catch (e) { return { error: `t3 thread show の出力を読めません: ${e.message}` }; }
+}
+function deliver(id, msg, { spawnDir = '', spawnBackend = '', aliveOnly = false, dry = false } = {}) {
+  const t = readTask(id);
+  const sid = field(t, 'session_id');
+  const s = sid ? (liveSessions().find(x => x.sessionId === sid) ?? null) : null;
+  const alive = !!s?.alive;
+  const logged = (via, extra = {}) => {
+    if (!dry) { lock(); updateTask(id, (x, at) => pushLog(x, at, `send (${via}): ${cpSlice(msg.replace(/\s+/g, ' '), 0, 60)}`)); unlock(); }
+    return { ok: true, id, via, ...extra, ...(dry ? { dry: true } : {}) };
+  };
+  if (alive && s.tmux !== '' && s.entrypoint !== 't3-code') {
+    if (s.status !== 'idle') return { ok: false, id, skip: s.status, reason: `session が ${s.status}` };
+    if (dry) return logged('tmux', { target: s.tmux });
+    const tb = env.CLAUDE_TASK_TMUX_BIN || 'tmux';
+    // 改行は入力欄で送信になってしまうので 1 行にする
+    const a = run(tb, ['send-keys', '-t', s.tmux, '-l', msg.replace(/\s*\n+\s*/g, ' ')]);
+    if (a.code !== 0) return { ok: false, id, reason: `tmux send-keys が失敗: ${chomp(a.stderr)}` };
+    sleepMs(300);
+    const b = run(tb, ['send-keys', '-t', s.tmux, 'Enter']);
+    if (b.code !== 0) return { ok: false, id, reason: `tmux send-keys (Enter) が失敗: ${chomp(b.stderr)}` };
+    return logged('tmux', { target: s.tmux });
+  }
+  const tid = (alive && s.entrypoint === 't3-code' ? liveThread(s, t3Threads([ts(s.pid)])) : '') || field(t, 't3_thread_id');
+  if (tid !== '' && (alive || !aliveOnly)) {
+    const bin = t3Bin();
+    if (!bin) return { ok: false, id, reason: 't3 コマンドが実行できません' };
+    const st = threadState(bin, tid);
+    if (st.error) return { ok: false, id, reason: `thread の状態を読めません: ${st.error}` };
+    if (!st.archived) {
+      if (st.running) return { ok: false, id, skip: 'busy', reason: 'thread が実行中' };
+      if (st.pending > 0) return { ok: false, id, skip: 'waiting', reason: 'thread が聞き返し・承認待ち' };
+      if (dry) return logged('t3', { thread_id: tid });
+      const r = run(bin, ['thread', 'send', tid, '-'], { input: msg });
+      if (r.code !== 0) return { ok: false, id, reason: `t3 thread send が失敗: ${chomp(r.stderr) || chomp(r.stdout)}` };
+      return logged('t3', { thread_id: tid });
+    }
+  }
+  if (aliveOnly) return { ok: false, id, skip: 'exited', reason: 'session が生きていない' };
+  if (spawnDir === '') return { ok: false, id, reason: '届け先がありません (session も thread も無く、起動する dir の指定も無い)' };
+  if (dry) return logged('spawn', { dir: spawnDir });
+  const name = field(t, 'session_name') || sessionName(field(t, 'title'));
+  // spawn は失敗時に終了するため別プロセスで呼ぶ
+  const r = run(process.execPath, [SCRIPT, 'spawn', '--name', name, '--dir', spawnDir, '--task', id, ...(spawnBackend ? ['--backend', spawnBackend] : []), '--', msg]);
+  if (r.code !== 0) return { ok: false, id, reason: `起動に失敗: ${chomp(r.stderr) || chomp(r.stdout)}` };
+  let o = {};
+  try { o = JSON.parse(r.stdout); } catch { /* 出力が読めなくても起動はしている */ }
+  return logged('spawn', { dir: spawnDir, backend: o.backend ?? null });
+}
+
+function cmdSend(args) {
+  let id = '', spawnDir = '', aliveOnly = false, dry = false, i = 0;
+  for (; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') { i++; break; }
+    if (a === '--spawn-dir') spawnDir = args[++i] ?? '';
+    else if (a === '--alive-only') aliveOnly = true;
+    else if (a === '--dry-run') dry = true;
+    else if (!id && /^T-[0-9]/.test(a)) id = a;
+    else die(`send: 不明な引数 ${a}`);
+  }
+  if (!id) die('send: タスク ID が必要です');
+  requireTask(id);
+  let msg = args.slice(i).join(' ');
+  if (msg === '-') msg = fs.readFileSync(0, 'utf8');
+  if (msg.trim() === '') die('send: -- の後に文面 (- で stdin) が必要です');
+  if (spawnDir) { spawnDir = expandDir(spawnDir); if (!isDir(spawnDir)) die(`send: dir が存在しません: ${spawnDir}`); }
+  const r = deliver(id, msg.trim(), { spawnDir, aliveOnly, dry });
+  out(toJSON(r, false));
+  if (!r.ok) process.exit(1);
+}
+
+// ---------------------------------------------------------------------------
+// collect: PR の片付けと、機械的に数えられる残件を担当 session に戻す (回収)
+// ---------------------------------------------------------------------------
+// 1. PR がすべて merge 済みのタスクを挙げる (merged)。done にするのは呼び出し側 (定期実行の定義に手順を置く)
+// 0. 開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まずに飛ばす (要確認の状態は残す)
+//    待ち先 (blocked_by) が未完了のタスクは、merge 済みの片付けだけ行い、残件は数えない (blocked)
+// 2. 未 merge の open で ready (draft でない) な PR ごとに残件を数える。draft は作業中で /work-to-pr の担当なので、
+//    check が返す handoff (別の自動処理が人に引き渡した項目) だけを扱う
+//    残件: CI の fail (実行中の check が残っていても、fail したものは数えて並行して直させる)、未 resolve の review thread
+//    (最後のコメントが PR 作者の返信で終わる thread は相手待ちとして数えない)。repo 固有の残件・保留の判定は注入した check が足す
+// 3. 残件があれば担当 session に依頼を届ける (send と同じ届け方。session も thread も無ければ、タスクの repo で T3 の thread を起動して続きを頼む。1 回 1 件まで)
+// 4. rules の handoff_label が付いた自分の open な PR で、どのタスクにも紐づかないものは「要確認」に挙げる (届け先が無い)
+// 要確認の一覧は `collect --holds` (PR は読まず、状態だけを出す)。人が見終えたら `collect --release <ref>` で要確認を外し、次回から依頼を再開する
+// 歯止め (PR ごとの状態は ~/.claude/plans/.tasks/collect-state.json):
+//   - 同じ残件 (head と残件の種類・件数が前回と同じ) には再送しない
+//   - 依頼は 1 PR につき 3 回まで。超えたら「要確認」に移す
+//   - 依頼のあと session が `claude-task log <id> "回収: 人に残した: ..."` を残した、または 1 日たっても変化が無ければ「要確認」
+//   - check が hold を返したら「要確認」。要確認の PR は残件か head が変わるまで触らない (変わったら回数を 0 に戻す)
+//   - 要確認に移した回だけ held に挙げる (人への知らせ方は呼び出し側が決める)
+// 注入 (~/.claude/local.json の collect.rules。タスクの dir に部分一致した最初の 1 件):
+//   {"dir": "<org>/<repo>", "check": "<command>", "resolver": "<skill>", "notes": "<依頼文に足す一言>", "handoff_label": "<引き渡しの印のラベル>"}
+//   check は stdin に PR の事実 (JSON) を受け、{"residuals": [{"kind","count","summary"}], "hold": "<要確認の理由 or 空>"} を stdout に返す
+//   resolver は依頼文で使わせる skill。無ければ /work-to-pr の回収ループ
+const COLLECT_MAX_SENDS = 3;
+const COLLECT_STALE_SEC = 86400;
+const collectStateFile = () => `${TASKS_DIR}/collect-state.json`;
+const COLLECT_HUMAN = '回収: 人に残した';
+
+// local.json の <key>.rules から dir に一致する最初の規則 (無ければ null)。<key>.notes は全体の一言
+// 別の自動処理が「人に引き渡した」印として付けるラベル (collect.rules の handoff_label を集める)
+function handoffLabels() {
+  let c;
+  try { c = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).collect; } catch { return []; }
+  return unique((Array.isArray(c?.rules) ? c.rules : []).map(r => r?.handoff_label).filter(l => typeof l === 'string' && l));
+}
+function localRule(key, dir) {
+  let c;
+  try { c = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8'))[key]; } catch { return null; }
+  const d = expandHomeStr(dir);
+  const hit = (Array.isArray(c?.rules) ? c.rules : []).find(r => typeof r?.dir === 'string' && r.dir && d.includes(r.dir));
+  if (!hit) return null;
+  return { ...hit, notes: [c.notes, hit.notes].filter(n => typeof n === 'string' && n).join(' ') };
+}
+
+const THREADS_QUERY = `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){
+  reviewThreads(first:100){nodes{isResolved path head:comments(first:1){nodes{body}} tail:comments(last:1){nodes{author{login}}}}}}}}`;
+// PR 1 本の残件の材料。threads は GraphQL が使えなければ null (件数を推測しない)
+async function prFacts(ref) {
+  const h = ref.indexOf('#');
+  const repo = ref.slice(0, h), num = ref.slice(h + 1);
+  const r = await runAsync('gh', ['pr', 'view', num, '--repo', repo, '--json', 'state,url,title,isDraft,mergedAt,headRefName,headRefOid,author,statusCheckRollup,labels']);
+  if (r.code !== 0) return { ref, error: chomp(r.stderr) || chomp(r.stdout) };
+  let pr;
+  try { pr = JSON.parse(r.stdout); } catch (e) { return { ref, error: `gh の出力を JSON として読めません: ${e.message}` }; }
+  const verdict = c => alt(c.conclusion, '') !== '' ? c.conclusion : alt(c.state, '');
+  const checks = alt(pr.statusCheckRollup, []);
+  const failing = unique(checks.filter(c => PR_FAIL.includes(verdict(c))).map(c => alt(c.name, '') || alt(c.context, '?')));
+  const pending = checks.some(c => (alt(c.status, '') !== '' && c.status !== 'COMPLETED') || ['PENDING', 'EXPECTED'].includes(verdict(c)));
+  const author = alt(pr.author?.login, '');
+  const [owner, name] = repo.split('/');
+  const g = await runAsync('gh', ['api', 'graphql', '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `pr=${num}`, '-f', `query=${THREADS_QUERY}`]);
+  let threads = null;
+  if (g.code === 0) {
+    try {
+      const nodes = JSON.parse(g.stdout).data.repository.pullRequest.reviewThreads.nodes;
+      threads = nodes.filter(n => !n.isResolved && alt(n.tail?.nodes?.[0]?.author?.login, '') !== author).map(n => {
+        const body = alt(n.head?.nodes?.[0]?.body, '').replace(/<!--[\s\S]*?-->/g, '').trim().split('\n').find(l => l.trim() !== '') ?? '';
+        return { path: alt(n.path, ''), summary: cpSlice(body.trim(), 0, 80) };
+      });
+    } catch { threads = null; }
+  }
+  return {
+    ref, repo, number: Number(num), url: pr.url ?? null, title: pr.title ?? null, state: pr.state ?? null, merged: !isNull(pr.mergedAt),
+    draft: pr.isDraft ?? null, head_ref: alt(pr.headRefName, ''), head_sha: alt(pr.headRefOid, ''), author,
+    failing_checks: failing, ci_pending: pending, unresolved_threads: threads, labels: alt(pr.labels, []).map(l => alt(l?.name, '')).filter(Boolean),
+  };
+}
+
+function runCheck(cmd, facts) {
+  const r = run('/bin/sh', ['-c', cmd], { input: JSON.stringify(facts) });
+  if (r.code !== 0) return { error: `check が失敗 (exit ${r.code}): ${chomp(r.stderr) || chomp(r.stdout)}` };
+  try {
+    const o = JSON.parse(r.stdout);
+    return { residuals: Array.isArray(o.residuals) ? o.residuals.filter(x => x && typeof x.kind === 'string') : [], hold: typeof o.hold === 'string' ? o.hold : '' };
+  } catch (e) { return { error: `check の出力を JSON として読めません: ${e.message}` }; }
+}
+
+// head branch の worktree を、タスクの dir (repo か、その下の <repo 名>) から探す
+function headWorktree(dir, repoName, branch) {
+  const d = expandHomeStr(dir);
+  for (const c of [d, `${d}/${repoName}`]) {
+    const r = run('git', ['-C', c, 'worktree', 'list', '--porcelain']);
+    if (r.code !== 0) continue;
+    let wt = '';
+    for (const line of r.stdout.split('\n')) {
+      if (line.startsWith('worktree ')) wt = line.slice(9);
+      else if (line === `branch refs/heads/${branch}`) return { root: chomp(run('git', ['-C', c, 'rev-parse', '--show-toplevel']).stdout) || c, path: wt };
+    }
+    return { root: c, path: '' };
+  }
+  return { root: '', path: '' };
+}
+
+// 届ける文面。対応の方針 (instructions) は呼び出し側が渡す (定期実行の定義に置き、何を頼んでいるかを定義の側で見えるようにする)。
+// ここで足すのは PR ごとに変わる部分だけ: 残件の一覧、repo ごとの対応手段、終わりの記録の仕方。
+function collectMessage(id, f, residuals, rule, instructions) {
+  const lines = residuals.map(x => `${x.summary || x.kind}${x.count > 1 ? ` (${x.count} 件)` : ''}`);
+  const how = rule?.resolver
+    ? `Skill \`${rule.resolver}\` で対応する。`
+    : '/work-to-pr の回収ループ (PR コメント解決と CI 確認) で対応する。';
+  return [
+    `回収 (claude-task collect) からの依頼です。PR ${f.url} に未対応の残件があります: ${lines.join(' / ')}。`,
+    how + (rule?.notes ? ` ${rule.notes.replace(/[。.\s]*$/, '')}。` : ''),
+    instructions.trim(),
+    `終わったら \`claude-task log ${id} "回収: 解消"\` か \`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回だけ実行してください。`,
+  ].join('\n');
+}
+
+// クリックしたときの動き: taskId があれば担当 session へ移る (claude-task focus --open。移動先が無ければ url を開く)。無ければ url (PR) を開く。
+// terminal-notifier が無ければ osascript で出す (この場合クリックしても何も開かない)。
+function notifyMac(title, msg, url = '', taskId = '') {
+  if (env.CLAUDE_TASK_NO_NOTIFY) return;
+  const tn = commandV('terminal-notifier');
+  if (tn) {
+    // 先頭が [ < - の本文は引数として解釈されるので、全角空白を前に置く
+    const body = /^[\[<-]/.test(String(msg)) ? `　${msg}` : String(msg);
+    const sq = v => `'${String(v).replace(/'/g, `'\\''`)}'`;
+    const entry = SCRIPT.replace(/\.mjs$/, '');
+    const click = taskId
+      ? ['-execute', `${sq(entry)} focus ${sq(taskId)} --open${url ? ` || /usr/bin/open ${sq(url)}` : ''}`]
+      : (url ? ['-open', url] : []);
+    const r = run(tn, ['-title', title, '-message', body, ...click, ...(taskId || url ? ['-group', `claude-task:${taskId || url}`] : [])]);
+    if (r.code === 0) return;
+  }
+  const q = v => '"' + String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+  run('osascript', ['-e', `display notification ${q(msg)} with title ${q(title)}`]);
+}
+
+async function cmdCollect(args) {
+  let json = false, dry = false, holds = false, instructions = '', release = '';
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--json') json = true;
+    else if (a === '--dry-run') dry = true;
+    else if (a === '--holds') holds = true;
+    else if (a === '--instructions') instructions = args[++i] ?? '';
+    else if (a === '--release') release = args[++i] ?? '';
+    else die(`collect: 不明な引数 ${a}`);
+  }
+  if (release) {
+    // 要確認を外す (人が見終えた)。依頼の回数も 0 に戻し、次回の回収から依頼を再開する
+    lock();
+    let st = {};
+    try { st = readJson(collectStateFile()); } catch { st = {}; }
+    const key = st[release] ? release : `untasked:${release}`;
+    const hit = st[key];
+    if (hit) { delete st[key]; writeJsonAtomic(collectStateFile(), st); }
+    unlock();
+    if (!hit) die(`collect: 要確認に ${release} はありません (一覧は claude-task collect --holds)`);
+    out(`要確認を外しました: ${release}`);
+    return;
+  }
+  if (!holds && !dry && !instructions.trim()) die('collect: 届ける文面の方針を --instructions で渡します (定期実行の定義に置く)。点検だけなら --dry-run');
+  if (holds) {
+    // 要確認 (人が拾うもの) の一覧。PR は読まず、前回までの状態だけを出す
+    let st = {};
+    try { st = readJson(collectStateFile()); } catch { st = {}; }
+    const rows = Object.entries(st).filter(([, v]) => v?.hold).map(([k, v]) => ({ ref: k.replace(/^untasked:/, ''), id: v.id, reason: v.hold, days: Math.floor((epochNow() - (v.held_at ?? epochNow())) / 86400) }));
+    if (json) { out(toJSON(rows)); return; }
+    out(rows.length ? sortBy(rows, r => [-r.days, r.ref]).map(r => `${r.id} ${r.ref} (${r.days} 日): ${r.reason}`).join('\n') : '要確認なし');
+    return;
+  }
+  if (!commandV('gh')) die('collect: gh が必要です');
+  let state = {};
+  try { state = readJson(collectStateFile()); } catch { state = {}; }
+  const nowe = epochNow();
+  const e = await enriched({ repos: 'none' });
+  const td = today();
+  const R = { merged: [], resolved: [], sent: [], skipped: [], held: [], holding: [], errors: [], closed_unmerged: [], gated: [], blocked: [], draft: [] };
+  const seen = new Set();
+  const tasks = [];
+  for (const t of e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped' && (t.prs ?? []).length > 0)) {
+    // 日付ゲート中 (開始待ち・保留中) は PR も読まない。要確認の状態は消さずに残す
+    const g = gateOf(t, td);
+    if (g === 'start' || g === 'hold') {
+      for (const ref of words(t.prs.map(jqRaw))) seen.add(ref);
+      R.gated.push({ id: t.id, title: t.title, gate: gateNoteOf(t, td) });
+    } else tasks.push(t);
+  }
+  const facts = await Promise.all(tasks.map(async t => ({ t, prs: await Promise.all(words(t.prs.map(jqRaw)).map(prFacts)) })));
+  let spawned = 0;
+
+  for (const { t, prs } of facts) {
+    // 1. 片付け
+    if (prs.every(p => p.merged === true)) {
+      R.merged.push({ id: t.id, title: t.title, live: t.live === 'idle', thread: t.t3_thread_id });
+      continue;
+    }
+    // 待ち先 (blocked_by) が未完了のタスクは残件を数えない。上流の結論で PR の中身が変わりうるので、今の PR を直させない
+    // (merge 済みの片付けは上で済ませる。要確認の状態は消さずに残す。待ち先が閉じれば次の回から数える)
+    if (t.blocking.length > 0) {
+      for (const f of prs) seen.add(f.ref);
+      R.blocked.push({ id: t.id, title: t.title, blocking: t.blocking });
+      continue;
+    }
+    // 2. 残件
+    const rule = localRule('collect', t.dir);
+    for (const f of prs) {
+      seen.add(f.ref);
+      if (f.error) { R.errors.push({ id: t.id, ref: f.ref, error: f.error }); continue; }
+      if (f.merged) continue;
+      if (f.state !== 'OPEN') { R.closed_unmerged.push({ id: t.id, ref: f.ref, url: f.url }); continue; }
+      if (f.unresolved_threads === null) { R.errors.push({ id: t.id, ref: f.ref, error: 'review thread を読めません (GraphQL)' }); continue; }
+      const residuals = [];
+      if (f.failing_checks.length) residuals.push({ kind: 'ci', count: f.failing_checks.length, summary: `CI fail: ${f.failing_checks.join(', ')}` });
+      if (f.unresolved_threads.length) {
+        residuals.push({ kind: 'thread', count: f.unresolved_threads.length,
+          summary: `未 resolve の thread: ${f.unresolved_threads.slice(0, 5).map(x => `${x.path || '(全体)'} ${x.summary}`.trim()).join(' / ')}` });
+      }
+      let hold = '';
+      if (rule?.check) {
+        const c = runCheck(rule.check, { id: t.id, ...f, residuals });
+        if (c.error) { R.errors.push({ id: t.id, ref: f.ref, error: c.error }); continue; }
+        // check は既定の残件を置き換えてよい (同じ kind を返したら check の数を採る)
+        for (const x of c.residuals) {
+          const i = residuals.findIndex(y => y.kind === x.kind);
+          if (i >= 0) residuals[i] = x; else residuals.push(x);
+        }
+        for (let i = residuals.length - 1; i >= 0; i--) if (!(Number(residuals[i].count) > 0)) residuals.splice(i, 1);
+        hold = c.hold;
+      }
+      // draft は作業中 (ready までは /work-to-pr の担当) なので、別の自動処理が人に引き渡した項目 (handoff) だけを扱う
+      if (f.draft === true) {
+        for (let i = residuals.length - 1; i >= 0; i--) if (residuals[i].kind !== 'handoff') residuals.splice(i, 1);
+        if (!(rule?.handoff_label && f.labels.includes(rule.handoff_label))) hold = '';
+        if (!residuals.length && !hold) { R.draft.push({ id: t.id, ref: f.ref, url: f.url }); continue; }
+      }
+      const prev = state[f.ref] ?? null;
+      const brief = { id: t.id, title: t.title, ref: f.ref, url: f.url, residuals: residuals.map(x => x.summary || x.kind) };
+      if (!residuals.length && !hold) {
+        if (prev) { R.resolved.push(brief); delete state[f.ref]; }
+        continue;
+      }
+      const sig = `${f.head_sha} ${residuals.map(x => `${x.kind}:${x.count}`).sort().join(',')}`;
+      const st = prev ? { ...prev } : { id: t.id, sent: 0, sig: '', last_sent: 0, hold: '' };
+      if (st.sig !== sig && st.hold) { st.hold = ''; st.sent = 0; }
+      const toHold = reason => {
+        st.hold = reason; st.held_at = nowe; st.sig = sig;
+        R.held.push({ ...brief, reason, held_at: nowe });
+      };
+      // 人に見せる材料: 依頼した回数と、session が人に残した一言 (最後のもの)
+      brief.sent = st.sent;
+      brief.human = alt((t.log ?? []).filter(l => typeof l?.msg === 'string' && l.msg.startsWith(COLLECT_HUMAN)).at(-1)?.msg, '').replace(COLLECT_HUMAN, '').replace(/^[:：\s]+/, '');
+      if (st.hold) { R.holding.push({ ...brief, reason: st.hold, held_at: st.held_at ?? nowe, days: Math.floor((nowe - (st.held_at ?? nowe)) / 86400) }); state[f.ref] = st; continue; }
+      const humanLeft = (t.log ?? []).some(l => typeof l?.msg === 'string' && l.msg.startsWith(COLLECT_HUMAN) && Date.parse(l.at) / 1000 > st.last_sent);
+      if (hold) toHold(hold);
+      else if (st.sent > 0 && humanLeft) toHold('人の判断待ち (session が人に残した)');
+      else if (st.sig === sig) {
+        if (st.sent > 0 && nowe - st.last_sent >= COLLECT_STALE_SEC) toHold('依頼から 1 日たっても変化なし');
+        else R.skipped.push({ ...brief, reason: '同じ残件に依頼済み' });
+      } else if (st.sent >= COLLECT_MAX_SENDS) toHold(`${COLLECT_MAX_SENDS} 回依頼しても解消せず`);
+      else {
+        // 3. 届ける。session も thread も無ければ head branch の worktree で起動する (1 回 1 件)
+        let msg = collectMessage(t.id, f, residuals, rule, instructions), spawnDir = '';
+        const hasThread = t.t3_thread_id !== '' || t.session_alive;
+        if (!hasThread) {
+          const w = headWorktree(t.dir, f.repo.split('/')[1], f.head_ref);
+          if (w.root === '') { toHold('session 終了・repo が見つからない'); state[f.ref] = st; continue; }
+          if (spawned >= 1) { R.skipped.push({ ...brief, reason: '起動は 1 回 1 件 (次回)' }); state[f.ref] = st; continue; }
+          spawnDir = w.root;
+          msg = (w.path !== ''
+            ? `作業場所は既存の worktree ${w.path} (新しい worktree は作らない。cd してから作業する)。\n`
+            : `この PR の branch ${f.head_ref} の worktree は残っていません。origin から取得して worktree を作り直してから作業してください (新しい branch は切らない)。\n`) + msg;
+        }
+        const d = deliver(t.id, msg, { spawnDir, spawnBackend: spawnDir ? 't3' : '', dry });
+        if (d.ok) {
+          if (d.via === 'spawn') spawned++;
+          st.sent += 1; st.sig = sig; st.last_sent = nowe;
+          R.sent.push({ ...brief, via: d.via, count: st.sent });
+        } else R.skipped.push({ ...brief, reason: d.reason });
+      }
+      state[f.ref] = st;
+    }
+  }
+  // 4. 引き渡しのラベルが付いた自分の open な PR のうち、どのタスクにも紐づかないものを挙げる (届け先が無いので人が積む)
+  const tasked = new Set(e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped').flatMap(t => words((t.prs ?? []).map(jqRaw))));
+  for (const label of handoffLabels()) {
+    const r = await runAsync('gh', ['search', 'prs', '--author', '@me', '--state', 'open', '--label', label, '--limit', '100', '--json', 'repository,number,url,title']);
+    if (r.code !== 0) { R.errors.push({ id: '-', ref: `label:${label}`, error: chomp(r.stderr) || chomp(r.stdout) }); continue; }
+    let list = [];
+    try { list = JSON.parse(r.stdout); } catch { list = []; }
+    for (const x of list) {
+      const ref = `${alt(x.repository?.nameWithOwner, '')}#${x.number}`;
+      if (tasked.has(ref)) continue;
+      const key = `untasked:${ref}`;
+      // 引き渡しのあとで解消していることがあるので、残件 (check の判定を含む) があるものだけ挙げる
+      const f = await prFacts(ref);
+      if (f.error || f.state !== 'OPEN' || f.unresolved_threads === null) continue;
+      const rule = localRule('collect', ref);
+      const c = rule?.check ? runCheck(rule.check, { id: '-', ...f, residuals: [] }) : { residuals: [], hold: '' };
+      if (c.error) { R.errors.push({ id: '-', ref, error: c.error }); continue; }
+      if (!c.hold && !c.residuals.some(y => Number(y.count) > 0)) continue;
+      seen.add(key);
+      const reason = `引き渡し済み (${label}) でタスクなし`;
+      if (state[key]) { R.holding.push({ id: '-', title: x.title, ref, url: x.url, residuals: [], sent: 0, human: '', reason, held_at: state[key].held_at ?? nowe, days: Math.floor((nowe - (state[key].held_at ?? nowe)) / 86400) }); continue; }
+      state[key] = { id: '-', sent: 0, sig: '', last_sent: 0, hold: reason, held_at: nowe };
+      R.held.push({ id: '-', title: x.title, ref, url: x.url, residuals: [], sent: 0, human: '', reason, held_at: nowe });
+    }
+  }
+  // 閉じた・タスクから外れた PR の状態は捨てる
+  for (const k of Object.keys(state)) if (!seen.has(k)) delete state[k];
+  if (!dry) writeJsonAtomic(collectStateFile(), state);
+  const d = new Date();
+  const parts = [['merge 済み', R.merged], ['解消', R.resolved], ['依頼', R.sent], ['要確認へ', R.held], ['見送り', R.skipped], ['読めない', R.errors], ['未 merge で close', R.closed_unmerged]]
+    .filter(([, v]) => v.length).map(([k, v]) => `${k} ${v.length} 件`);
+  const L = [`[${p2(d.getMonth() + 1)}/${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}]${dry ? ' (dry-run)' : ''} ${parts.length ? parts.join('、') : '対象なし'}${R.holding.length ? ` (要確認 ${R.holding.length} 件は据え置き)` : ''}`];
+  // 明細は動いたものだけ出す (何も無い回は 1 行で終わる)。据え置きの要確認は件数だけ (一覧は --holds)。1 件 = 見出し行 + 残件の行
+  const item = (x, note) => {
+    L.push(`  ${x.id}${x.title ? ` ${x.title}` : ''}${note ? ` — ${note}` : ''}`);
+    if (x.url || x.ref) L.push(`    ${x.url || x.ref}`);
+    for (const r of x.residuals ?? []) L.push(`    ・${r}`);
+  };
+  const section = (name, rows, note) => { if (rows.length) { L.push('', `■ ${name}`); for (const x of rows) item(x, note(x)); } };
+  section('読めない (点検できなかった)', R.errors, x => x.error);
+  section('要確認へ移した (人が見る)', R.held, x => x.reason);
+  section('依頼した', R.sent, x => `${x.via}、${x.count} 回目`);
+  section('見送った (次回また試す)', R.skipped, x => x.reason);
+  section('解消した', R.resolved, () => '');
+  section('merge 済み (done にする)', R.merged, () => '');
+  section('未 merge で close された', R.closed_unmerged, () => '');
+  if (json) { out(toJSON({ ...R, text: L.join('\n') })); return; }
+  out(L.join('\n'));
+}
+
+// ---------------------------------------------------------------------------
+// stage: 作業タスクの段 (実装 → 検証 → レビュー → PR → ready)
+// ---------------------------------------------------------------------------
+// 段を進めるのはこのコマンドだけにし、進めるときに証拠を確かめる (段を飛ばして PR を ready にさせない)。
+//   verified  検証した。何を実行して何が通ったか (未検証の項目も) を証拠として渡す
+//   reviewed  セルフレビューした。挙がった指摘と採否を証拠として渡す
+//   pr        PR を作った。タスクの prs がすべて gh で読めて open であること
+//   ready     回収が収束した。全 PR の CI が fail / pending でないこと。確かめたうえで draft の PR を gh pr ready にする
+// 進めるのは 1 段ずつ。戻すのは自由 (修正で差分が変わったら impl に戻して検証からやり直す)。検証とレビューの中身は確かめられないので、
+// 証拠の文を必須にして log に残すだけにとどめる。枠 (dispatch) は段ではなく PR の状態だけを見る
+const STAGES = ['impl', 'verified', 'reviewed', 'pr', 'ready'];
+const STAGE_NEEDS = {
+  verified: '検証の証拠 (実行したコマンドと結果、未検証の項目)',
+  reviewed: 'セルフレビューの証拠 (挙がった指摘と採否)',
+  pr: 'タスクの prs (claude-task set <id> prs=<owner/repo#N>) がすべて open',
+  ready: '全 PR の CI が fail / pending でない',
+};
+async function cmdStage(args) {
+  const id = args[0] ?? '', to = args[1] ?? '', evidence = args.slice(2).join(' ').trim();
+  requireTask(id);
+  const t = norm(readJson(taskFile(id)));
+  if (t.type !== 'work') die(`stage: ${id} は作業 (work) ではありません (${typeLabel(t.type)})`);
+  const cur = t.stage === '' ? 'impl' : t.stage;
+  const ci = STAGES.indexOf(cur);
+  if (to === '') {
+    const nx = STAGES[ci + 1];
+    out(`${id} ${cur}` + (nx ? ` → 次は ${nx}: ${STAGE_NEEDS[nx]}` : ''));
+    return;
+  }
+  const ti = STAGES.indexOf(to);
+  if (ti < 0) die(`stage: 段は ${STAGES.join(' / ')}`);
+  if (ti === ci) die(`stage: ${id} は既に ${cur} です`);
+  if (ti > ci + 1) die(`stage: ${cur} から ${to} へは飛ばせません。次は ${STAGES[ci + 1]}: ${STAGE_NEEDS[STAGES[ci + 1]]}`);
+  let note = evidence;
+  if (ti > ci) {
+    if ((to === 'verified' || to === 'reviewed') && evidence === '') die(`stage: ${to} には証拠が要ります: ${STAGE_NEEDS[to]}`);
+    if (to === 'pr' || to === 'ready') {
+      const refs = words((t.prs ?? []).map(jqRaw));
+      if (!refs.length) die(`stage: ${to} には PR が要ります: ${STAGE_NEEDS.pr}`);
+      if (!commandV('gh')) die('stage: gh が必要です');
+      const prs = await Promise.all(refs.map(viewPr));
+      const bad = prs.filter(p => p.error);
+      if (bad.length) die(`stage: PR を読めません: ${bad.map(p => `${p.ref} (${p.error})`).join(', ')}`);
+      const closed = prs.filter(p => p.state !== 'OPEN');
+      if (closed.length) die(`stage: open でない PR があります: ${closed.map(p => `${p.ref} (${p.state})`).join(', ')}`);
+      if (to === 'ready') {
+        const ng = prs.filter(p => p.ci === 'fail' || p.ci === 'pending');
+        if (ng.length) die(`stage: CI が収束していません: ${ng.map(p => `${p.ref} (${p.ci})`).join(', ')}`);
+        for (const p of prs.filter(x => x.draft === true)) {
+          const h = p.ref.lastIndexOf('#');
+          const g = run('gh', ['pr', 'ready', p.ref.slice(h + 1), '--repo', p.ref.slice(0, h)]);
+          if (g.code !== 0) die(`stage: gh pr ready に失敗しました: ${p.ref} (${chomp(g.stderr) || chomp(g.stdout)})`);
+        }
+      }
+      note = [prs.map(p => `${p.ref} ci=${p.ci}`).join(', '), evidence].filter(x => x).join(' / ');
+    }
+  }
+  lock();
+  updateTask(id, (x, at) => {
+    x.stage = to;
+    pushLog(x, at, `stage: ${cur} -> ${to}${note ? ` (${note})` : ''}` + callerTag());
+  });
+  out(`${id} ${cur} -> ${to}`);
 }
 
 function idOfSession(sid) {
@@ -1732,9 +2396,6 @@ async function cmdFinish(id, to, args, o = STDOUT) {
   if (!result) result = field(t, 'result');
   if (to === 'done') {
     switch (type) {
-      case 'schedule':
-        die(`done: schedule は完了しません。不要になったら claude-task drop ${id}`);
-        break;
       case 'analysis':
         if (!result) die(`done: 分析は結論が必須です (claude-task done ${id} <問題なし|issue や Slack の URL|plan のパス>)`);
         // タスクは done で消えるため、長い結論をここにだけ書くと失われる。置き場所 (URL か plan) を示していなければ拒否する
@@ -1776,7 +2437,7 @@ async function cmdFinish(id, to, args, o = STDOUT) {
 
 // 起動可能リスト (queued かつ未ブロックかつ日付ゲート外)。done / drop 後に新たに起動可能になったタスクの表示に使う
 function nextOf(e) {
-  return sortBy(e.tasks.filter(t => t.status === 'queued' && t.type !== 'epic' && t.type !== 'schedule' && t.blocking.length === 0 && t.gate === ''),
+  return sortBy(e.tasks.filter(t => t.status === 'queued' && t.type !== 'epic' && t.blocking.length === 0 && t.gate === ''),
     t => [t.priority, t.created]);
 }
 
@@ -1802,7 +2463,7 @@ function slackView(e) {
   // epic 自身は行に出さず、epic に属さないタスクは従来どおり summary 単位
   // 見出し (優先度の段) は epic の priority で決め、epic に属さないタスクは自分の priority で決める (gprio)。子の priority は段落内の並びにだけ使う。
   // inbox (dir 未定) は未振り分けなので報告に出さない。表示するタスクが 0 件の段・段落は見出しも出さない
-  const all = e.tasks.filter(t => !['done', 'dropped', 'inbox'].includes(t.status) && t.type !== 'epic' && t.type !== 'schedule').map(t => {
+  const all = e.tasks.filter(t => !['done', 'dropped', 'inbox'].includes(t.status) && t.type !== 'epic').map(t => {
     const ep = byid.get(t.parent) ?? null;
     return {
       id: t.id, title: t.title, priority: t.priority, created: t.created ?? null, blocking: t.blocking, gate: t.gate, gate_note: t.gate_note,
@@ -1937,7 +2598,7 @@ function boardResponses(e, all) {
 }
 
 // 一覧のビューモデル (--board-json)。GUI と --board (Markdown) はこれを描くだけで、区分・並び・状態ラベル・補足・起動可否はここで決める。
-//   structure: 「構造全体」。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 / 保留 / スケジュール)、2 層目は epic とタスク、epic の下に子 (depth 1)。
+//   structure: 「構造全体」。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 / 保留)、2 層目は epic とタスク、epic の下に子 (depth 1)。
 //     epic の子は epic の区分に入る (区分は epic 自身の priority。epic に属さないタスクは自分の priority)。日付ゲート中は保留 (session が生きている running は除く)。
 //     完了済みタスクの session は元の位置に戻す (親が未完了の epic ならその子、無ければ priority の区分、どちらも無ければ専用の区分)。
 //     区分内は「最後の応答が新しい session を持つ行」が先 (epic は子を含めた最大で並べ、子も同じ順)。session を持たない行は番号順
@@ -1965,8 +2626,7 @@ function boardModel(e, all, resp) {
     if (t.session_name !== '') sub.push(s0(t.session_name));
     if (t.repo !== '') sub.push(locname(t));
     if (t.type === 'epic') { const [d, n] = kidsProgress(t); sub.push(`子 ${ts(d)}/${ts(n)}`); }
-    if (t.type === 'schedule') sub.push('⏰ ' + s0(t.cron));
-    else if (gated(t)) sub.push('⏸ ' + t.gate_note);
+    if (gated(t)) sub.push('⏸ ' + t.gate_note);
     else if (t.blocking.length) sub.push('⛔ ' + t.blocking.map(b => s0(titleOr(titles, b))).join('・') + ' 待ち');
     else if (t.status === 'waiting' && t.waiting_on !== '') sub.push('📨 ' + s0(t.waiting_on) + ' 待ち');
     return finish({
@@ -2019,7 +2679,7 @@ function boardModel(e, all, resp) {
       return [{ ...g[0], has_kids: true, open: !!(g[0].has_session || ch[0].has_session) }, ...ch];
     });
   };
-  const units = open.filter(t => t.type !== 'schedule' && (t.type === 'epic' || !inEpics(t.parent)));
+  const units = open.filter(t => t.type === 'epic' || !inEpics(t.parent));
   const finFree = fin.filter(f => !inEpics(f.parent));
   const fprio = f => alt(f.priority, 0);
   const secs = [
@@ -2029,7 +2689,6 @@ function boardModel(e, all, resp) {
     ...[1, 2, 3, 4].map(p => ({ title: plabel(p), collapsed: false,
       rows: [...rows(units.filter(t => !gated(t) && jqEq(t.priority, p)), false), ...finFree.filter(f => jqEq(fprio(f), p)).map(f => finrow(f, 0))] })),
     { title: '保留 (日付待ち)', collapsed: true, rows: rows(units.filter(gated), true) },
-    { title: 'スケジュール (起動している間 実行し続ける)', collapsed: false, rows: rows(open.filter(t => t.type === 'schedule'), false) },
   ].filter(s => s.rows.length > 0);
   const seen = new Set();
   const sessions = sdesc(secs.flatMap(s => s.rows).filter(r => r.has_session && (all || r.locator !== null))
@@ -2151,7 +2810,6 @@ function lsTable(e) {
   const row = t => [t.id, plabel(t.priority), tlabel(t.type), t.session_name !== '' ? t.session_name : '-',
     s0(t.title) + where(t) + rel(t, titles),
     gated(t) ? '⏸ ' + t.gate_note
-      : t.type === 'schedule' ? '⏰ ' + s0(t.cron)
         : t.blocking.length ? '⛔ ' + t.blocking.map(b => '「' + s0(titleOr(titles, b)) + '」').join('・') + ' 待ち'
           : t.status === 'waiting' && t.waiting_on !== '' ? '📨 ' + s0(t.waiting_on) + ' 待ち' : ''];
   const sname = s => s.name !== '' ? s.name : cpSlice(s.sessionId, 0, 8);
@@ -2162,7 +2820,7 @@ function lsTable(e) {
   // [.live] | inside([...]) は部分文字列での包含 (jq の contains)
   const insideLive = t => ['idle', 'waiting', 'exited', ''].some(x => x.includes(t.live));
   // 日付ゲート中のタスク (h) は通常のセクションから外し、専用のセクションに出す (session が生きている running は通常どおり)
-  const tl = e.tasks.filter(t => !gated(t) && t.type !== 'schedule');
+  const tl = e.tasks.filter(t => !gated(t));
   const h = e.tasks.filter(gated);
   const sections = [
     ['保留期限到来 (要判断: 催促する / done / hold_until= で延ばす)', sortBy(h.filter(t => t.gate === 'due'), t => [t.hold_until, t.priority]).map(row)],
@@ -2170,14 +2828,12 @@ function lsTable(e) {
     ['実行中 (busy)', sortBy(tl.filter(t => t.status === 'running' && !insideLive(t)), pc).map(row)],
     ['要確認 (session 終了済み / 未紐付けの running)', tl.filter(t => t.status === 'running' && exitedOrNone(t) && t.blocking.length === 0).map(row)],
     ['依頼中 (相手待ち)', sortBy(tl.filter(t => t.status === 'waiting'), pc).map(row)],
-    ['起動可能', sortBy(tl.filter(t => t.status === 'queued' && t.type !== 'epic' && cmp(t.priority, 4) < 0 && t.blocking.length === 0), pc).map(row)],
+    ['起動可能', sortBy(tl.filter(t => t.status === 'queued' && t.type !== 'epic' && t.blocking.length === 0), pc).map(row)],
     ['epic (親 session 未起動。/hadou <n> で振り分け・進捗の親 session を起動)', sortBy(tl.filter(t => t.status === 'queued' && t.type === 'epic' && t.blocking.length === 0), pc).map(row)],
-    ['保留 (4 その他。着手するなら目標へ格上げ)', sortBy(tl.filter(t => t.status === 'queued' && t.type !== 'epic' && t.priority === 4 && t.blocking.length === 0), t => t.created ?? null).map(row)],
     ['ブロック中', sortBy(tl.filter(t => t.blocking.length > 0 && (t.status === 'queued' || t.status === 'inbox' || (t.status === 'running' && exitedOrNone(t)))), pc).map(row)],
     ['inbox (dir 未定)', sortBy(tl.filter(t => t.status === 'inbox' && t.blocking.length === 0), pc).map(row)],
     ['開始待ち (start_on 前。完全停止)', sortBy(h.filter(t => t.gate === 'start'), t => [t.start_on, t.priority]).map(row)],
     ['保留中 (hold_until まで。催促しない)', sortBy(h.filter(t => t.gate === 'hold'), t => [t.hold_until, t.priority]).map(row)],
-    ['スケジュール (done しない常設。session を起動している間 CronCreate で実行。不要になったら drop)', sortBy(e.tasks.filter(t => t.type === 'schedule'), pc).map(row)],
     ['完了', tl.filter(t => t.status === 'done').map(row)],
     ['取り下げ', tl.filter(t => t.status === 'dropped').map(row)],
     ['完了済みタスクの session (終了してよい)', e.finished.map(frow)],
@@ -2269,8 +2925,18 @@ async function main(argv) {
     case 'drop': await cmdFinish(a0, 'dropped', a.slice(1)); break;
     case 'tree': await cmdTree(a0); break;
     case 'brief': cmdBrief(a0); break;
-    case 'armed': cmdArmed(a0, a1); break;
     case 'prs': await cmdPrs(a); break;
+    case 'dispatch': await cmdDispatch(a); break;
+    case 'stage': await cmdStage(a); break;
+    case 'send': cmdSend(a); break;
+    case 'collect': await cmdCollect(a); break;
+    case 'intake': await cmdIntake(a); break;
+    case 'notify': {
+      const tk = a[0] === '--task' ? (a.splice(0, 2)[1] ?? '') : '';
+      if (!a[0] || !a[1]) die('notify: [--task T-<n>] <title> <本文> [url] が必要です');
+      notifyMac(a[0], a[1], a[2] ?? '', /^T-[0-9]+$/.test(tk) ? tk : '');
+      break;
+    }
     case 'id-of-session': { const id = idOfSession(a0); if (id) out(id); break; }
     case 'line':
       if (!a0) die('line: <id|session_id> を指定してください');

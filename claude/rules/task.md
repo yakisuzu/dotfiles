@@ -1,8 +1,8 @@
 # Task 管理 (claude-task)
 
 - タスク状態は `claude-task` 経由でのみ読み書きする (`~/.claude/plans/.tasks/` を直接編集しない)
-- 小回りの操作は `/hadou`: 依頼文で積む、番号 (`/hadou 20 23`) で起動する。残タスク確認・振り分けは `/bankai` (起動はしない)
-- タスクには種別がある: 分析 (結論で閉じる。修正が要ると分かったら閉じずに `claude-task set T-<n> type=work` で作業に変えて同じ session で直す) / 作業 (PR 等で閉じる) / 依頼 (他者の返答待ち) / epic (ユースケースの親。子の順序は blocked_by) / スケジュール (done しない常設。cron で定期実行し続け、閉じるのは drop だけ)
+- 小回りの操作は `/hadou`: 依頼文で積む、番号 (`/hadou 20 23`) で起動する。枠まで作業を解放 (起動) するのは `/bankai` (`claude-task dispatch`)。PR の片付けと残件の差し戻しは `claude-task collect`、入口の issue を積むのは `claude-task intake`。この 3 つは T3 Code の workflow が定期実行する (定義は `t3/workflows/`。名前は「<場面>-<目的>」)。一覧は `claude-task ls` か GUI
+- タスクには種別がある: 分析 (結論で閉じる。修正が要ると分かったら閉じずに `claude-task set T-<n> type=work` で作業に変えて同じ session で直す) / 作業 (PR 等で閉じる) / 依頼 (他者の返答待ち) / epic (ユースケースの親。子の順序は blocked_by)。定期実行はタスクにしない (T3 Code の workflow に定義を書く)
 - 日付の待ちは文章ではなく日付ゲートで表す: 「x/y から着手」は `claude-task set T-<n> start_on=YYYY-MM-DD` (前日まで完全停止。起動も拒否)、「x/y まで保留」は `claude-task set T-<n> hold_until=YYYY-MM-DD` (当日まで催促しない。当日から「保留期限到来」として一覧の先頭に出る)。waiting_on や log に日付を書いて代用しない
 - epic を担当する session は振り分けと進捗の親: `claude-task tree <epic>` で子と依存を把握し、子は `/hadou parent: <epic> ...` で積み、着手できる子の `/hadou <n>` をユーザーに提案する。自分では実装しない
 - SessionStart に `Task: この session は T-<n> (<種別>) を担当` と出たら、その行の完了手順に従う (作業なら PR 作成時に `claude-task set T-<n> prs=<owner/repo#N>`、分析なら `claude-task done T-<n> <結論>`。分析から作業に変えたら `claude-task brief T-<n>` で手順を取り直す)。子 session (親 epic がある) は、派生したタスクを `/hadou parent: <epic> ...` で同じ epic に積む

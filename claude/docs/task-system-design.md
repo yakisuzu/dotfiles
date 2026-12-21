@@ -1,6 +1,6 @@
 # Task 管理システムの設計思想
 
-> このドキュメントは claude-task / `/hadou` / `/bankai` を変更する時に読む。通常セッションで読む必要はない。
+> このドキュメントは claude-task / `/hadou` / `/bankai` を変更する時に読む。通常セッションで読む必要はない。全体の形 (積む・仕分ける・消化する・確かめるの一周と、人に残る役割) は `task-cycle-design.md`。
 
 対象コンポーネント: `bin/claude-task` (入口の wrapper。実体は `bin/claude-task.mjs`) / `claude/skills/hadou` / `claude/skills/bankai` / `claude/skills/delegate` (`task:` 引数) / `claude/hooks/init-session.sh` (タスク紐付け) / `claude/settings.base.json` の `statusLine` / `claude/rules/task.md`。
 
@@ -23,24 +23,65 @@
 - **保存**: 意図と関係 (依頼文、type、parent、dir、priority、blocked_by、担当 session、PR、waiting_on、status = inbox/queued/running/waiting、epic の kids_done)。閉じたタスク (done / dropped) は保存しない (11 章)。
 - **導出 (保存しない)**: epic の子一覧と進捗 (子の parent から)、running タスクの未完了の待ち先 (blocked_by。session が先に動いていても一覧の補足に出し、session が終了していれば「要確認」ではなく「ブロック中」に寄せる)、session 名 (registry の現在値を優先。SessionStart の link 時点では registry に name が未登録のことがあるため、保存値は fallback)、session の生死・busy/idle (`~/.claude/sessions/*.json`、非公式フォーマット)、ブロック中か (blocked_by の status)、repo 名 (dir の git-common-dir)、プロダクト group (`CLAUDE.local.md` の Plan Group mapping)。
 - **理由**: 導出できる値を保存すると実態とずれる。session-deps v3 と同じ方針。idle をそのまま「ユーザーの番」と表示するのは近似 (単に作業が終わっただけの idle もある)。
-- **title は人に伝える名前**: 日本語 10-30 字の短い名詞句で、issue 番号・repo 名は入れない (repo は表示時に導出、番号は body)。`/bankai` の報告文ではタスクを番号ではなく title で呼ぶ (番号だけではユーザーに伝わらない)。CLI は長さの目安外を警告のみ (adopt の仮 title が session 名になるため拒否しない)、title 変更は旧値を log に残す。
-- **priority は作業の分類**: 1 復旧 (アラート・脆弱性・テスト復旧) / 2 優先 (問い合わせ・レビュー) / 3 目標 (月目標・顧客約束を含む戦略的作業。表示ラベルは「3 月」と読まれないよう「目標」) / 4 その他 (今ではない)。4 は `/bankai` が起動を提案しない (着手には目標への格上げ調整が要るため)。CLI の既定は、epic の子なら epic の priority (子だけ 4 のままだと、進行中の epic の子が「保留」に落ちて起動候補から外れるため。子ごとに変えたいときだけ明示する)、それ以外は 4 (未分類を急ぎ扱いしない)。引き継ぐのは追加時だけで、epic の priority を後から変えても子には波及しない。優先度変更は旧値を log に残す。
+- **title は人に伝える名前**: 日本語 10-30 字の短い名詞句で、issue 番号・repo 名は入れない (repo は表示時に導出、番号は body)。報告文ではタスクを番号ではなく title で呼ぶ (番号だけではユーザーに伝わらない)。CLI は長さの目安外を警告のみ (adopt の仮 title が session 名になるため拒否しない)、title 変更は旧値を log に残す。
+- **priority は作業の分類**: 1 復旧 (アラート・脆弱性・テスト復旧) / 2 優先 (問い合わせ・レビュー) / 3 目標 (月目標・顧客約束を含む戦略的作業。表示ラベルは「3 月」と読まれないよう「目標」) / 4 その他 (今ではない)。priority は起動の順を決めるだけで、起動できるかどうかは依存 (blocked_by) と日付ゲートだけで決まる (4 も起動可能に並び、順が最後になる)。CLI の既定は、epic の子なら epic の priority (子だけ 4 のままだと、進行中の epic の子だけ順が後ろに回るため。子ごとに変えたいときだけ明示する)、それ以外は 4 (未分類を急ぎ扱いしない)。引き継ぐのは追加時だけで、epic の priority を後から変えても子には波及しない。優先度変更は旧値を log に残す。
 - **customer / summary は報告用** (epic の子は epic の summary / customer で段落を作る。§9): Slack 報告の相手 (チーム) にとってタスク番号・session・作業状態や細かいタスク名は意味がなく、知りたいのは「どの優先度で、どのお客さんの、どの機能を進めているか」。そのため `ls --slack` は優先度で見出しを切り (epic の子は子自身の priority ではなく epic の priority の段にまとめる。子の priority は段落内の並びにだけ使う。そうしないと子の優先度がばらける epic の見出しが複数の段に重複する)、summary (機能) ごとに「お客さん名: 概要」の段落を出す。段落内のタスクは依存 (blocked_by) が分かるように、待っているタスクを待ち先の下に字下げして並べる (段落外の待ち先は「(「…」の後)」)。タスクが 1 件だけで段落外の待ちも無い段落は見出し行だけにする。優先度 4 (その他) は段落に展開せず、優先度 3 の段の後に「4 その他 N件」の 1 行へ畳む (N は epic を子の数に関わらず 1、epic に属さないタスクを 1 タスク 1 として数えた単純カウント)。保留は優先度を問わず末尾の保留の段に出す。表示するタスクが 0 件の段・段落は見出しも出さない (inbox の dir 未定は未振り分けなので報告に出さない)。customer は特定顧客に紐づかない作業を「全体」、未確認を空 (表示「未確認」) として区別する。
 - **ID に分類を入れない理由**: 追加時点では dir 未定のことがあり、複数 repo 跨ぎや途中移動もある。分類 (group / repo) は表示時に dir から導出し、一覧の各行に `[group/repo]` として出す。
 
-## 4. 秘書は常駐しない
+## 4. 解放と回収はコマンド、状態は常に claude-task
 
-- **決定**: `/bankai` は呼ばれたときだけ秘書として振る舞う。常駐 session は置かない。
-- **理由**: 常駐が必要に見える機能はすべて代替できる。dir 判定は `/hadou` を呼んだ session がその場で行い、次の起動候補は `claude-task done` が表示し、残タスク一覧は `ls` が毎回導出する。秘書の会話コンテキストに状態を持たせると compact / 終了で失われる。
-- `notify_when_idle` は bankai session が生きている間だけのベストエフォート。正は常に claude-task。
-- hook から session を自動起動することはしない (挙動が見えにくく、誤った振り分けの被害が大きい)。
+- **決定**: 作業タスクの自動起動 (解放) は `claude-task dispatch --launch`、PR の片付けと機械的な残件の差し戻し (回収) は `claude-task collect` が行い、T3 Code の workflow が定期実行する (下の「定期実行は見える場所に置く」)。常駐する秘書 session は置かない。
+- **理由 (session に持たせない)**: session の中の CronCreate は session が生きている間しか回らず 7 日で失効する。会話コンテキストに状態を持たせると compact / 終了で失われる。解放の判断 (枠を数える・並べる・起動する) に LLM は要らないので、CLI が毎回状態を読み直して差分だけ動かす。途中で落ちても次の回が拾う。
+- **ワークフロー基盤を入れない理由**: 状態の正が 2 つになる (タスクファイルと基盤のチェックポイント)。実装やレビューは session の中で起きるので、外側の基盤からは段を強制できない。段を守るのは `claude-task stage` (§5) で足りる。
+- hook から session を自動起動することはしない (挙動が見えにくい)。自動起動の入口は dispatch と、collect の差し戻し (session も thread も無い PR だけ) に限る。
+- **回収の対象は ready の PR だけ**: draft は作業中で `/work-to-pr` の担当なので触らない (別の自動処理が人に引き渡した draft だけは扱う)。開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まない。待ち先 (blocked_by) が未完了のタスクは、merge 済みの片付けだけ行い、残件は数えない (上流の結論で PR の中身が変わりうるので、今の PR を直させない。待ち先が閉じれば次の回から数える。日付の決まらない保留を日付ゲートで代用させない)。
+- **回収の判断は担当 session に任せる**: collect が数えるのは CI の fail と未 resolve の review thread (最後が PR 作者の返信なら相手待ちとして数えない) だけで、直すか人に残すかは依頼を受けた session が決め、`claude-task log <id> "回収: 人に残した: ..."` で返す。歯止め (同じ残件に再送しない、1 PR 3 回まで、人に残した・1 日変化なしは要確認) は CLI が持つ。repo 固有の残件・保留の判定と、依頼で使わせる skill は `~/.claude/local.json` の `collect.rules` から注入する (dotfiles には固有名詞を置かない)。
+- **届け方は 1 か所**: タスクの担当 session への連絡は `claude-task send` に寄せる (tmux なら idle のときだけ入力、T3 Code なら thread に送る。実行中・聞き返し中には送らない)。回収と秘書が共有する。
 
-## 5. 起動は番号指定だけ。小回りは hadou、全体は bankai
+### 定期実行は見える場所に置く
 
-- **決定**: 起動は `/hadou <n> [<n> ...]` の番号指定 (と、`/hadou <依頼文> 起動まで` で積んだ直後) だけ。空き枠を数えて複数を自動起動する機能は持たない。
-- **命名**: BLEACH の破道 (鬼道のうち番号で唱える攻撃の小技) と卍解 (全力の大技) に倣う。積む・番号で起動するといった小回りの操作はすべて `/hadou`、全体の把握と振り分けは `/bankai`。session の起動は裏方の `/delegate` (中身は `claude-task launch` / `spawn`) に置き、ユーザーの入口には出さない。
-- **理由**: 何件起動するかはユーザーが決めればよく、「n 件起動」は `hadou n1 n2 n3` の個別指定で足りる。自動起動しないので、件数の上限 (件数の判断を LLM から外すための仕組み) も持たない。bankai から起動を外すことで、「状況を聞いたら session が立ち上がった」という予期しない副作用も無くなる。
-- **入力の判定**: 全トークンが番号 (`20` / `T-20`) なら起動、それ以外は依頼文として積む。数字で始まる依頼文 (「3件のバグを直して」) を誤って起動しないよう、判定は「全トークンが番号か」で行う。
+- **決定**: 定期実行の「いつ・何を」は T3 Code の workflow 定義 (`t3/workflows/`) に書く。定義・実行ごとの結果・skip の理由が T3 の画面に出る。中身の処理は `claude-task` の CLI のままで、LLM を使わない step として呼ぶ。
+- **理由**: launchd と `CronCreate` は、何がいつ動いて何を返したかがログファイルか session の中にしか残らず、動いているのかどうかが見えなかった。
+- **文面も定義に置く**: session に頼む対応の方針 (どこまで直し、何を人に残すか) は定義ファイルに書き、`claude-task collect --instructions` で渡す。CLI は既定の文面を持たず、PR ごとに変わる部分 (残件の一覧、repo ごとの対応手段、終わりの記録) だけを足す。定義には T3 の画面で読んで意味のあること (何を・いつ・どう頼むか) だけを書き、導入手順や設計の経緯は書かない。
+- **人への確認と片付けも定義に置く**: `claude-task` は残し、タスクの状態の読み書きと PR の点検だけを受け持つ。点検の結果を受けて何をするかは定義の step にする。
+  - 要確認に移した PR は、Mac に通知して実行を終える (`claude-task notify --task`)。workflow の確認 step (質問) は使わない。人が指示する場所は担当 session で、質問は workflow の画面にしか出ず、外から飛ぶリンクも無いため。通知をクリックすると担当 session に移る (T3 の thread か tmux の window。無ければ PR)。
+  - 担当 session が終了していて thread も無い PR は、要確認にせず、タスクの repo で T3 の thread を起動して続きを頼む (1 回 1 件)。
+  - 要確認は、残件か commit が変わると自動で外れる。人が外すときは `claude-task collect --release`。
+  - PR がすべて merge 済みのタスクは、担当 thread に片付け (`claude-task done` と thread を対応済みにする) を頼む。頼む文面は定義に書く。担当 thread が無い、または thread が done まで済ませなかったときは、定義の step が `claude-task done` を実行する。片付けは回収とは別の workflow にし、同じタスクには 1 回だけ始める。
+- **名前は一周の中の位置で付ける**: workflow の名前は「<場面>-<目的>」にする (場面は `task-cycle-design.md` の 積む / 消化する / 確かめる / 人に渡す)。T3 の画面で、どの位置の定期実行かが名前で分かる。道具の名前 (`claude-task`) は入れない。
+- **目的ごとにファイルを分ける**: ファイル名も「<場面>-<目的>.ts」にする。共有する部品は `_lib.ts` に置く。別の workflow から始める workflow (回収が始める片付け) だけは、file をまたいで呼べないので同じ file に置く。
+
+  | workflow | file | 中身 |
+  |---|---|---|
+  | 積む-見つけて積む | `stack-find.ts` | `claude-task intake --add`。入口 (`intake.sources`) を見て、着手できる issue をタスクに積む。起動可能なタスクが上限 (`intake.max`、既定 50) に達していれば積まない (消化が詰まっている間に積みすぎないため)。人が積む分に上限は無い |
+  | 消化する-解放 | `digest-release.ts` | `claude-task dispatch --launch`。枠に空きがあれば起動する |
+  | 確かめる-回収 / 確かめる-片付け | `verify-collect.ts` | `claude-task collect`。残件の差し戻し、要確認の通知、merge 後の片付け |
+  | 人に渡す-ルーチンの見回り | `handoff-routine-watch.ts` | agent がクラウドのルーチンの最新結果を見て、失敗と確認待機だけ通知する。頼む文面は定義に書き、結果を置くページと除外するルーチンは `routineWatch` で注入する |
+
+- **廃止したもの**: `claude-task agent` (launchd への登録) と スケジュール種別 (`CronCreate` で回す常設タスク)。定期実行をタスクとして持つことはやめ、workflow の定義だけにした。
+- **制約**: workflow は T3 の Labs 機能で、T3 が動いている間だけ実行される。起動条件に cron 式は無いので、間隔で起動して時間外は定義の中で skip する。
+
+### ルーチンと skill の棲み分け
+
+- **決定**: ルーチン (定期実行。launchd でもクラウドでも同じ) は「いつ・どれを」を持ち、skill は「1 つの対象をどう処理するか」を持つ。
+  - ルーチンが持つもの: 頻度、対象の選び方 (誰の PR か、どの状態か、除外条件)、1 回の件数や回数の歯止め、対象ごとに呼ぶ skill の名前。
+  - skill が持つもの: 対象 1 件 (PR / issue / タスク) を受け取ってからの手順と、終わり方 (完了、または止めた理由を対象に残す)。
+- **ルーチンに書かないもの**: 1 対象の処理手順。ルーチンの本文に手順が育ったら skill に移す。
+- **skill に書かないもの**: 対象の探し方と頻度。skill の中で一覧を取って回さない。手動で 1 件だけ呼んでも同じ結果になるようにする。
+- **理由**: 対象は頻度とあわせて選ぶことが多い (毎時は自分の PR だけ、日次は全件、のように変える)。選び方が skill の中にあると、頻度を変えるたびに skill を書き換えることになる。処理が skill にあれば、同じ処理を別の頻度・別の対象のルーチンから呼べて、手動でも試せる。
+- **どちらも単機能にする**: 1 つのルーチンは 1 種類の対象を 1 つの skill に渡す。直す・評価する・conflict を解消する、を 1 本に混ぜない。
+- **この棲み分けを守るのはチームで運用する領域**: 共有のルーチンと skill は、別の人が別の頻度・対象で使うので疎結合に保つ。dotfiles (個人の定期実行) は逆に、対象の選び方・数え方・歯止め・依頼文を `claude-task` のコマンド (collect など) にほぼ全部埋め込んでよい。汎用の skill に分けない。session が生きている場所に `claude-task send` で届けられれば、コマンド単独で回るため。
+- **チームの領域とは印でつなぐ**: 共有のルーチンが人に引き渡した PR (ラベルとコメントの印) を、collect が `collect.rules` の `handoff_label` と check で読む。向こうの手順書や skill には手を入れない。向こうの環境で検証できなかった分を、ローカルの session に 1 度渡す。タスクに紐づかない引き渡しは届け先が無いので「要確認」に挙げる。
+- **落としたものは人が拾える**: 要確認に移した回に Mac へ通知する。一覧は `claude-task collect --holds` (理由と日数)。
+
+## 5. 枠と段。小回りは hadou、解放は bankai
+
+- **枠**: 同時に進める作業は既定 2。数えるのは「session を起動してから PR が ready になるまで」の作業 (work)。出入りは PR の状態だけで決める (PR なし・draft = 枠の中、全 PR が draft でない = 枠を出る)。session の生死は問わず、聞き返しで止まった session も枠を持つ (枠が埋まることを、先に答える圧にする)。日付ゲート中は数えない。
+- **自動起動は作業だけ**: 成果物が PR の種別に限ると、枠の出入りを PR から機械的に検知できる。分析・依頼・epic は番号指定 (`/hadou <n>`) で起動する。
+- **並び**: 優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順。優先度は順だけを決め、起動できるかどうかは依存と日付ゲートで決まる。
+- **段**: 作業は `impl → verified → reviewed → pr → ready` を `claude-task stage` で 1 段ずつ進める。進めるときに CLI が確かめる (PR が open、CI が収束。検証とレビューは中身を確かめられないので証拠の文を log に残す)。ready は CLI が draft を外す。枠は段ではなく PR だけを見るので、段を使わない完走 skill でも枠は正しく動く。
+- **命名**: BLEACH の破道 (鬼道のうち番号で唱える攻撃の小技) と卍解 (全力の解放) に倣う。積む・番号で起動するといった小回りの操作は `/hadou`、枠までの解放は `/bankai` (`claude-task dispatch` の入口)。一覧は `claude-task ls` と GUI が担い、skill は一覧を持たない。session の起動は裏方の `/delegate` (中身は `claude-task launch` / `spawn`) に置く。
+- **入力の判定 (hadou)**: 全トークンが番号 (`20` / `T-20`) なら起動、それ以外は依頼文として積む。数字で始まる依頼文 (「3件のバグを直して」) を誤って起動しないよう、判定は「全トークンが番号か」で行う。
 
 ## 6. タスク外 session も追う
 
@@ -57,7 +98,7 @@
 - **移動 (locate)**: `claude-task locate <T-n>` が移動先の候補を JSON 配列で返す。生きている session を優先し、順序設定 (`CLAUDE_TASK_BACKENDS`) は同条件のときだけ使う。tmux は `target`、T3 は `link` (T3 内の返信に `[タイトル](t3-thread://...)` と書くと押して移動できる。thread は tmux の window ではないので `tmux select-window` では行けない)。`ls --json` には `t3_thread_id` / `t3_link` と、移動先を 1 つにした `locator` (タスクは locate の先頭と同じ。移動できなければ null) が付く。タスク外・完了済みの session の `locator` は、registry の tmux か、T3 Code の session ならプロセスの環境変数 `T3CODE_THREAD_ID` (`ps eww`。t3-code の session だけを対象に 1 回で引く) から求める。タスクの `locator` も同じ定義に揃え、紐付いた session が生きた T3 Code の session なら、記録済みの `t3_thread_id` が空でも食い違っていても、プロセスの `T3CODE_THREAD_ID` を優先する (T3 の session の中で `add` / `adopt` したタスクは thread id が空のまま link されることがあり、記録値だけに頼ると移動先が無いと判定され、行を押すと新しい thread が立って session がタスクから外れていた)。
 - **thread id の記録**: `claude-task link <id> <session_id> [name] [t3_thread_id]` は thread id を渡されたとき `t3_thread_id` にも記録する (SessionStart hook は `T3CODE_THREAD_ID` を渡す。引数省略時は自分自身の session を link するときだけ環境変数を使い、`adopt` は対象 session のプロセスから引く。他の session を link するときに呼び出し元の thread を取り違えない)。session が終了しても thread への移動先が残る。
 - **移動の実行 (focus)**: `claude-task focus <T-n | session_id>` (または起動直後用の `--tmux <target>`) が locator を引いて移動する。tmux は select-window / select-pane を行い、最後に操作した client をその session に切り替えて、client の tty と pid を JSON で返す。T3 は何も操作せずリンクを返す (開くのは呼び出し側)。端末アプリの前面化や URL を開く処理は GUI など呼び出し側の仕事で、tmux の組み立てと registry の読み取りは CLI に一本化した。
-- **起動モデルは種別で決める**: `launch-spec` が `model` を返す (作業・依頼・スケジュール=sonnet / 分析=fable / epic=opus)。分析は結論の質が成果物そのもので広い視点が効き、件数も少ない。epic は振り分けと進捗管理の堅実さが要る。作業は件数が多くコストを抑える。delegate と GUI はこの値を使い、`model:` の明示だけが上書きする。
+- **起動モデルは種別で決める**: `launch-spec` が `model` を返す (作業・依頼=sonnet / 分析=fable / epic=opus)。分析は結論の質が成果物そのもので広い視点が効き、件数も少ない。epic は振り分けと進捗管理の堅実さが要る。作業は件数が多くコストを抑える。delegate と GUI はこの値を使い、`model:` の明示だけが上書きする。
 - resume/compact 時は `claude-task id-of-session` で逆引きし、担当タスクを再注入する (adopt 済み session も対象)。
 - SessionEnd では何もしない。session が消えた running タスクは `ls` の「要確認」に出し、done にするかは人が決める。
 - statusLine は `claude-task statusline` が stdin の `session_id` から担当タスクを引き、`line` (`ls --board` と同じ状態判定) の 1 行を出す。表示用に summary / next を別ファイルへ保存する案は、claude-task とずれる二重管理になるため採らない (表示はすべて既存の保存値と導出値から作る)。
@@ -79,7 +120,7 @@
 
 ## 9. 種別 (type) と epic
 
-- **決定**: タスクに type を持たせる。`analysis` 分析 / `work` 作業 (既定) / `request` 依頼 / `epic` / `schedule` (常設。下記)。issue の Type と同じく一次分類とし、表示ラベルだけでなく起動と完了の挙動を CLI で変える。
+- **決定**: タスクに type を持たせる。`analysis` 分析 / `work` 作業 (既定) / `request` 依頼 / `epic`。issue の Type と同じく一次分類とし、表示ラベルだけでなく起動と完了の挙動を CLI で変える。
   | | analysis | work | request | epic |
   |---|---|---|---|---|
   | 成果物 | 結論 (問題なし / issue / Slack) | PR / issue / Slack 報告 | 他者の返答 | 子の完了 |
@@ -94,18 +135,11 @@
 - **依頼は status `waiting`**: 他者待ちは session が無くても続く状態のため、running とは別の status にする。`waiting_on` (相手・URL) を入れると waiting になる。他者待ちを依頼タスクにしておくと、それを blocked_by に持つタスクの「何待ちか」が一覧に出る (GitHub に書かれた待ちは引き続き claude-session-deps)。
 - **epic の session は振り分けと進捗のルート**: epic は成果物を作る session ではなく、ユースケースごとに起動する親 session。`claude-task tree` で子と依存を把握し、子は epic の session から `/hadou parent: <epic> ...` で積み、着手できる子の起動 (`/hadou <n>`) をユーザーに提案する。自分では実装しない。そのため epic の queued は「着手可」ではなく「親 session が未起動」を意味し、一覧では通常タスクの「起動可能」と分けて「親 session 未起動」と出す (子が全部進行中でも epic の session は起動してよい)。done 後の「起動可能になったタスク」にも epic は出さない。
 - **epic は 1 段、子が parent を持つ**: 子一覧を epic 側に保存すると parent と二重管理になるため、子の parent だけを保存し、子一覧・進捗は導出する。入れ子は持たない (tree と Slack 段落が 1 対 1 で単純)。epic 内の順序 (B の後に C) は既存の blocked_by で表し、`claude-task tree` が epic 内の最初の待ち先の下に字下げして見せる。
-- **summary は epic に統合**: 機能ごとの段落 (summary) と epic は同じ「ユースケースのまとまり」を表すため、epic の子は epic 単位で Slack 段落を作る。summary は epic の見出しと、epic に属さないタスクの段落にだけ使う。既存の summary のまとまりは `/bankai` が epic 化を提案する (自動移行はしない)。
+- **summary は epic に統合**: 機能ごとの段落 (summary) と epic は同じ「ユースケースのまとまり」を表すため、epic の子は epic 単位で Slack 段落を作る。summary は epic の見出しと、epic に属さないタスクの段落にだけ使う。既存の summary のまとまりは epic 化を提案する (自動移行はしない)。
 - **既定値**: `type` などが無い JSON は書き換えず、読むときに `type: work` などの既定値で補う (`JQ_NORM`)。
 
-- **schedule (常設のスケジュール)**: done せず drop だけで閉じる 5 つ目の種別。local の定期実行を task 管理の一覧に載せるために分けた。
-  - **前提 (local の cron の制約)**: Claude Code の `CronCreate` は session 内のメモリにだけ持ち (durable は無効)、REPL が idle のときだけ発火し、recurring は登録から 7 日で自動失効する。つまり「session を起動している間だけ回る」。定期実行を永続化するのではなく、「session を立てたままにする」ことを task 管理の対象にした。
-  - **保存するもの**: cron 式 (`cron`、5 フィールド) と body (指示)。cron は session のメモリにしか無く 7 日で消えるため、再起動や失効のあとに同じ内容を再登録できるよう、正をタスクに置く。登録する cron の prompt は body の写しではなく「`claude-task show` の body を実行する」参照にし、body を直しても再登録が要らないようにする。
-  - **失効の対処は session の再起動 (見張りは置かない)**: recurring は 7 日で失効するが、cron の正はタスク (cron・body) と plan (状態) にあり、session を起動し直せば brief が同じ内容で再登録するため、session 内に見張り cron を持たせない (見張り自身も 7 日で失効し、全 schedule を見る global な見張りにしても「どの session が回すか」が増えるだけ)。`claude-task armed <id> <job_id>` で登録時刻・登録した session を記録し、登録から 5 日以上の稼働中は一覧に「登録 N 日前: session を再起動」と出す。PC 再起動後は schedule を `/hadou <n>` で起動し直す。7 日を超えて PC を再起動せず稼働し続けるなら、再起動は人が行う (自動起動は「hook から session を自動起動しない」方針と衝突するため未実装)。
-  - **回をまたぐ状態は plan に置く**: 担当 session が死ぬと context は消えるため、状態の正を plan `research-<topic>.md` (`plan_topic` で紐付け) に置き、毎回の最初に読み、最後に更新する。肥大化は許容するが、実行ごとの経過を追記し続けない: 「現在の状態」は毎回上書き、「履歴」は変化・判断・申し送りだけを既存の項目へ統合し、長くなったら古い項目を要約して圧縮する。
-  - **done 不可**: 終わりが無いので `done` は拒否し、不要になったら `drop` する。完了条件が無いので worktree は切らず、epic の子にもしない (常設が epic の完了を妨げる)。日付ゲートも持たない。
-  - **表示**: 通常の区分 (起動可能・保留など) には出さず、保留の下に「スケジュール」として分ける。状態は「稼働中 / 停止中」の 2 つだけ (session が生きていれば稼働中)。`next_json` (起動可能になったタスク) と Slack 報告には出さない (報告相手に意味が無く、進捗でもない)。
-  - **PR の事実は script、運用依存の判断は session**: `claude-task prs` が、タスクの PR の state / merge / CI (pass・fail・pending・none) / 直近 2 件の issue comment を gh で取って JSON で返し、`--close` は全 PR merge 済みのタスクを done にして片付ける。これらはチームの運用に依存しない事実なので script に埋める。チーム固有のテスト報告や「作業残があるか」などチームの運用 (plugin・thread の規約) に依存する判断は埋めず、直近 2 コメントを材料として渡して、読む側 (schedule の session の body) が判断する。未 merge の close は done にせず報告だけにする。
-  - **タスクには結果を持たない**: タスクのファイルに実行結果は保存しない (結果と状態は上の plan に置く)。
+- **定期実行はタスクにしない**: 以前は 5 つ目の種別 (schedule) として持ち、担当 session の `CronCreate` で回していたが廃止した。session が生きている間しか回らず 7 日で失効し、動いているかが見えなかったため。定期実行は T3 Code の workflow に置く (4 節)。
+- **PR の事実は script、運用依存の判断は session**: `claude-task prs` が、タスクの PR の state / merge / CI (pass・fail・pending・none) / 直近 2 件の issue comment を gh で取って JSON で返し、`--close` は全 PR merge 済みのタスクを done にして片付ける。これらはチームの運用に依存しない事実なので script に埋める。チーム固有のテスト報告や「作業残があるか」などチームの運用 (plugin・thread の規約) に依存する判断は埋めず、直近 2 コメントを材料として渡して、読む側 (回収の check と担当 session) が判断する。未 merge の close は done にせず報告だけにする。
 
 ## 10. 日付ゲート (start_on / hold_until)
 
@@ -113,7 +147,7 @@
 - **2 種類に分けた理由**: 意味が違う。開始日は「その日まで完全停止、当日から通常のタスクに戻る」で人の判断は要らない (例: リリース後に merge する PR)。保留期限は「その日まで催促も起動提案もしないが、当日が来たら人が決める」リマインダー (例: 顧客のフィードバック待ちを年末まで待つ)。前者は期限が来たら黙って「起動可能」に現れ、後者は期限が来たら「保留期限到来 (要判断)」として一覧の先頭に出て、催促する / done にする / `hold_until=` で延ばす のいずれかを人が決めるまで残る。
 - **ゲート中の扱い**: 一覧の通常セクション (起動可能・依頼中・要確認・ブロック中) から外し、末尾の「開始待ち」「保留中」に日付付きで出す。`launch-spec` は開始待ちを拒否する (`/hadou <n>` でも起動しない。前倒しは `start_on=` で外す)。保留中は起動できる (催促文の作成など)。session が生きている running (返事待ち / 実行中) はゲートより優先して表示する (起動してしまったものは実態を見せる)。
 - **Slack 報告**: ゲート中のタスクは優先度の段から外し、末尾の「保留」の段に同じ段落形式 (「お客さん名: 概要」) で、タスクごとに「(M/D から)」「(M/D まで保留)」を添えて出す。チームにとって「今は動いていない。いつから動く」が分かればよく、優先度の段に混ざると進行中に見える。
-- **理由 (文章で代用しない)**: waiting_on や log に「12/31 まで保留」と文章で書くと、`/bankai` が催促を提案するか・`/hadou` が起動してよいかを文章から読む形になり、判定がぶれる。日付を構造に持てば CLI が決定的に判定し、期限到来も自動で先頭に出る。
+- **理由 (文章で代用しない)**: waiting_on や log に「12/31 まで保留」と文章で書くと、催促を提案するか・起動してよいかを文章から読む形になり、判定がぶれる。日付を構造に持てば CLI が決定的に判定し、期限到来も自動で先頭に出る。
 - **既定値**: 2 キーが無い JSON は書き換えず、読むときに空で補う (`JQ_NORM`)。今日の日付は `CLAUDE_TASK_TODAY` で差し替えられる (テスト用)。
 
 ## 11. 閉じたタスクは一覧に残さない
@@ -136,7 +170,7 @@
 ## 12. 一覧のビューと GUI (bin/claude-task-gui)
 
 - **ビューは CLI が組み立てる**: 一覧は「構造全体」(区分 → epic とタスク → epic の子) と「起動済み session」(生きた session を最後の応答が新しい順に平らに) の 2 種類。区分・並び・状態ラベル・補足・起動可否・最後の応答時刻は `claude-task ls --board-json` が 1 つのモデルに組み立て、GUI と `ls --board` (Markdown) はそれを描くだけにした。以前は GUI (Swift) が `ls --json` から区分を組み立て、CLI の既定表示 (状態別)・`--table` (平らな表) も別実装だったため、同じ規則が 3 か所にあった。規則を変えるときは `claude-task` の `board_model` だけを直す。
-- **`--table` を廃止した理由**: T3 Code の thread でも GUI と同じ 2 種類を見たい (スマホから使う) が、平らな表は GUI と別の実装で並びも区分も違った。`/hadou`・`/bankai` が最後に貼る一覧は `ls --board` に置き換えた。引数なしの `ls` (ターミナル向けの状態別) と `--slack` は別の用途なので残す。
+- **`--table` を廃止した理由**: T3 Code の thread でも GUI と同じ 2 種類を見たい (スマホから使う) が、平らな表は GUI と別の実装で並びも区分も違った。`/hadou` が最後に貼る一覧は `ls --board` に置き換えた。引数なしの `ls` (ターミナル向けの状態別) と `--slack` は別の用途なので残す。
 - **T3 では Markdown のリンクだけが移動に使える**: `--board` は locator が T3 の行のタイトルを `[タイトル](t3-thread://...)` にする。HTML に描き直すとリンクがスマホで遷移できない・戻る操作が一覧に飛ぶなど不便だった。tmux の行はリンクにならず末尾に `tmux` と出し、起動できる行 (`launchable`) は `/hadou <n>` を添える。畳む区分 (完了済み session・保留) は見出しに件数だけ出し、`--expand` で展開する。
 - **最後の応答時刻は CLI が求める**: 生きた session の transcript (`projects/<cwd>/<session_id>.jsonl`) の末尾だけを読み、最後の assistant 発言の時刻を `last_response` に持たせる。transcript は追記のみなので、サイズが変わらない限り `.tasks/.cache/last-response/` の前回結果を使い、3 秒ごとの `--board-json` でも重くならない。並べ替えも CLI で行う (区分内は応答が新しい session を持つ行が先、epic は子を含めた最大で並べる)。
 - **絞り込み**: `--all-sessions` を付けないと、移動先 (locator) の無い session (Claude app 等) をタスク外・完了済み・起動済み session の一覧から外す。GUI の「移動できない session も表示」はこのオプションに当たる (起動済み session 一覧の表示中は常に付ける)。
@@ -146,7 +180,7 @@
 - `claude-task ls --board-json` を 3 秒ごとに読み直して描くだけの SwiftUI アプリ。状態は持たない (導出する方針に揃える)。GUI が持つのは行の描画と、ユーザーが開いた / 畳んだ状態 (epic・区分の開閉。既定は JSON の `open` / `collapsed`)・検索だけ。
 - ビルド: `bin/claude-task-gui/build.sh` (Command Line Tools の swiftc のみ。Xcode 不要)。`~/Applications/ClaudeTaskGUI.app` ができる。コードを変えたら再実行し、起動中なら終了してから開き直す。Slack 報告の形式 (優先度 4 を件数に畳む、スケジュールを出さない等) には揃えず、一覧用に全区分を出す。
 - 起動: `open ~/Applications/ClaudeTaskGUI.app` (Finder / Spotlight からも可)。自動起動は設定していない。
-- 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 (その他を含む) / 保留 / スケジュール)、2 層目は epic とタスクで、epic だけ子を開閉できる。epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る (Slack 報告 `ls --slack` と同じ振り分け)。完了済みタスクの session は元の位置 (親が未完了の epic ならその子、無ければ priority の区分) に戻す。
+- 表示は 2 層。1 層目は区分 (タスク外 / 完了済みタスクの session / 優先度 1〜4 (その他を含む) / 保留)、2 層目は epic とタスクで、epic だけ子を開閉できる。epic の子は epic の priority の区分に入り、日付ゲート中は「保留」に入る (Slack 報告 `ls --slack` と同じ振り分け)。完了済みタスクの session は元の位置 (親が未完了の epic ならその子、無ければ priority の区分) に戻す。
 - 下部の「起動済み session 一覧」は `sessions` を描く (区分をやめて生きた session だけを平らに。タスクの有無を問わない)。
 - 行のクリックは `claude-task focus <T-n | session_id>` を呼び、返った JSON で分岐する。tmux は pane の選択と client の切り替えまで CLI が行い、GUI は client を持つ端末アプリの前面化 (Terminal.app なら該当 tab) だけ、T3 Code は `web_link` を開くだけ。session の無いタスクは ▶ (`launchable` の行) で `claude-task launch` (単独の指示は `spawn`) を呼び、返った JSON が tmux なら `focus --tmux <target>`、T3 なら `web_link` を開く。backend は `CLAUDE_TASK_BACKENDS` の順で、失敗時は CLI の stderr をメッセージに出す。
 - **GUI に残る処理は、描画と端末アプリの前面化と URL を開くことだけ**。移動先の有無・backend の判定は行の `locator` (移動できなければ null)、起動できるかは `launchable` を使い、GUI は registry も tmux も transcript も直接読まない。`launchable` は「移動先が無い」うえに「紐付いた session が生きていない」ことも条件にする (生きているのに移動先が無いタスクを起動すると、動いている session を置き去りにして二重起動するため)。その行は GUI がボタンを無効にし、ツールチップで理由を出す。T3 Code の session も移動できる行として出す (アイコンが tmux の terminal と区別される)。

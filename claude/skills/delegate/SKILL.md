@@ -78,7 +78,7 @@ name は受け付けない。session の名前は作業内容から決める。
 
 ## Non-goals (現時点)
 
-- 依存関係・残タスクの管理 — `claude-task` / `/bankai` に委ねる。このスキルは起動だけ。
+- 依存関係・残タスクの管理 — `claude-task` に委ねる。このスキルは起動だけ。
 - worktree の自動作成 — `/wt` skill に委ねる。このスキルは `dir:` を受け取るだけ。
 - background session (`claude --bg`) への対応 — tmux window / T3 thread のみ。agent view TUI には出ない点を把握しておくこと。
 - tmux / T3 の起動処理の組み立て — `claude-task launch` / `spawn` が担う。skill 側で `tmux new-window` や `t3` コマンドを直接叩かない。

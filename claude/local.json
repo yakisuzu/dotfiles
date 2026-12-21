@@ -4,5 +4,17 @@
     "notes": ""
   },
   "privacyTermsDeny": [],
-  "privacyTermsAllow": []
+  "privacyTermsAllow": [],
+  "intake": {
+    "sources": []
+  },
+  "collect": {
+    "rules": [],
+    "notes": ""
+  },
+  "routineWatch": {
+    "project": "",
+    "artifact": "",
+    "exclude": []
+  }
 }

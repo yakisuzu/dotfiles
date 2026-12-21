@@ -1,0 +1,26 @@
+// 各 workflow が共有する部品。workflow の定義は置かない
+import { execFile } from "node:child_process";
+
+// 終了コードが 0 以外なら step を失敗にする (実行の一覧で失敗として見える)
+export const sh = (cmd: string, env: Record<string, string> = {}) =>
+  Effect.tryPromise({
+    try: () =>
+      new Promise<string>((resolve, reject) => {
+        const opts = { maxBuffer: 1 << 24, timeout: 900_000, env: { ...process.env, ...env } };
+        execFile("/bin/bash", ["-lc", cmd], opts, (e, stdout, stderr) => {
+          if (e) reject(new Error(`exit ${e.code ?? e.message}: ${(stderr || stdout).trim().split("\n").at(-1)}`));
+          else resolve(stdout.trim());
+        });
+      }),
+    catch: (e) => (e instanceof Error ? e : new Error(String(e))),
+  });
+
+// コマンドを 1 回だけ実行する step (失敗しても自動では繰り返さない)
+export const cli = (name: string, cmd: string, env: Record<string, string> = {}) =>
+  T3.step(name, { returns: Schema.String, retry: { times: 0 } }, sh(cmd, env));
+
+// 定期実行を動かす時間帯: 平日の from 時〜23 時台
+export const workHours = (from = 9) => { const d = new Date(); return d.getDay() >= 1 && d.getDay() <= 5 && d.getHours() >= from && d.getHours() <= 23; };
+
+// 出力の 1 行目から時刻の印を除く (実行の一覧に出す見出し用)
+export const headline = (text: string) => text.split("\n")[0]?.replace(/^\[[^\]]*\]\s*/, "") || "出力なし";

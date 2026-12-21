@@ -39,7 +39,7 @@ brew install openssh git tree p7zip tig tmux jq coreutils findutils gnu-sed grep
 brew install zoom maven sbt mysql-client@8.0 chatwork calibre karabiner-elements
 
 # LLM
-brew install claude-code gemini-cli
+brew install claude-code gemini-cli terminal-notifier
 
 # completion for bash@3.2
 brew install bash-completion
