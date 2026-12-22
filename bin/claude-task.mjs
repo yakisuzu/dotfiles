@@ -2085,6 +2085,10 @@ const COLLECT_NUDGE_MAX = 2;
 const COLLECT_AWAY_DAYS = 2;
 // 枠の中の作業は、進んでいる限り (段か commit が変わる限り) 頼み続ける。進まないまま頼むのは COLLECT_MAX_SENDS 回まで、間隔は RETRY 以上。通算の上限は TOTAL
 const COLLECT_RETRY_SEC = 2 * 3600;
+// idle でも、直近に発言がある session は待っているだけ (background の compile や CI など) のことがあるので、これだけ静かになるまで頼まない
+const COLLECT_SETTLE_SEC = 1800;
+const COLLECT_SETTLING = '担当 session が直近 30 分に動いている (結果待ちかもしれない)';
+const settling = (t, nowe) => t.live === 'idle' && sessionAwaySec(t, nowe) < COLLECT_SETTLE_SEC;
 const COLLECT_TOTAL_MAX = 10;
 // タスクの無い draft: 触られていない時間がこれ以上なら、基準を満たすものは ready に、足りないものはタスクにして引き取る
 const COLLECT_PROMOTE_QUIET_SEC = 3600;
@@ -2416,7 +2420,8 @@ async function cmdCollect(args) {
       else if (st.sig === sig) {
         if (st.sent > 0 && nowe - st.last_sent >= COLLECT_STALE_SEC) toHold('依頼から 1 日たっても変化なし');
         else R.skipped.push({ ...brief, reason: '同じ残件に依頼済み' });
-      } else if (st.sent >= COLLECT_MAX_SENDS) toHold(`${COLLECT_MAX_SENDS} 回依頼しても解消せず`);
+      } else if (settling(t, nowe)) R.skipped.push({ ...brief, reason: COLLECT_SETTLING });
+      else if (st.sent >= COLLECT_MAX_SENDS) toHold(`${COLLECT_MAX_SENDS} 回依頼しても解消せず`);
       else {
         // 3. 届ける。session も thread も無ければ head branch の worktree で起動する (1 回 1 件)
         let msg = collectMessage(t.id, f, residuals, rule, instructions), spawnDir = '';
@@ -2544,6 +2549,7 @@ async function cmdCollect(args) {
       if (t.live === 'waiting') toHold(COLLECT_WAITING);
       else if (st.sent > 0 && humanLeft) toHold('人の判断待ち (session が人に残した)');
       else if (st.sig === sig && st.sent > 0 && nowe - st.last_sent < COLLECT_RETRY_SEC) R.skipped.push({ ...brief, reason: '依頼したばかり (進まなければ次回以降また頼む)' });
+      else if (settling(t, nowe)) R.skipped.push({ ...brief, reason: COLLECT_SETTLING });
       else if ((st.tries ?? st.sent) >= COLLECT_MAX_SENDS || st.sent >= COLLECT_TOTAL_MAX) toHold(`${st.sent} 回依頼しても ready にならず`);
       else if (nudged >= COLLECT_NUDGE_MAX) R.skipped.push({ ...brief, reason: `続きの依頼は 1 回 ${COLLECT_NUDGE_MAX} 件 (次回)` });
       else {

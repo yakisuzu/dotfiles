@@ -51,6 +51,7 @@
   - **基準を満たした draft は回収が ready にする**: CI が通り、conflict と未 resolve の thread が無く、check の `gaps` (評価報告の件数など repo 固有の基準) が空なら `gh pr ready` を実行する。直した session が終わったあとや、クラウドの自動処理が直したあとに、切り替える担当がいなかったため。session が動いている・聞き返し中・要確認の作業と、title が WIP の PR は触らない。check が `gaps` を返さない repo は機械では判定せず、session が切り替える。merge は人が行う。
   - **タスクの無い自分の PR も対象にする** (`collect.rules` に一致する repo だけ)。基準を満たした draft は ready にし、1 日触られていない「足りない draft」と「残件のある ready の PR」は、タスクにして session を起動する (1 件ずつ)。clone の場所は `collect.root` から引く。
   - **ready の PR にも draft と同じ基準を当てる**: ready にしたあとで conflict や評価報告の指摘が出ても、CI と thread だけを見ていると拾えないため。直すときは ready のままにする (draft に戻すとレビュー中の人に影響する)。
+  - **直近 30 分に動いた idle の session には頼まない**: background の compile や CI の結果待ちでも idle に見えるため。止まったとみなすのは、30 分発言が無いとき。
   - **他人の PR には触らない**: タスクに他人の PR を紐づけていても、merge 済みの片付けだけ行う。
   - **触らなかった PR は「様子見」に理由つきで出す**: 黙って飛ばすと、判定の誤りに気づけない (終わった CI の status だけが実行中のまま残り、draft が対象から外れ続けたことがある)。
   - 要確認は、残件か commit が変わると自動で外れる。人が外すときは `claude-task collect --release`。
