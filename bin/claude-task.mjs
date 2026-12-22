@@ -113,10 +113,13 @@
 //                                    候補は起動可能な作業だけ (分析・依頼・epic は自動起動しない。親 epic が開始待ちの子も外す)。
 //                                    並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順
 //   claude-task intake [--add] [--json]   入口 (local.json の intake.sources) を見て、着手できる issue をタスクに積む。--add なしは見るだけ
-//   claude-task collect --instructions <方針> [--json] | --dry-run [--json] | --holds [--json] | --release <owner/repo#N>
+//   claude-task collect --instructions <方針> [--stalled-instructions <方針> [--away-instructions <方針>]] [--json] | --dry-run [--json] | --holds [--json] | --release <owner/repo#N | T-n>
 //                                    PR の片付けと残件の差し戻し (回収)。PR がすべて merge 済みのタスクを done にし (生きている idle の session に完了を伝える)、
 //                                    ready (draft でない) の open な PR ごとに残件 (CI の fail、未 resolve の review thread。最後が PR 作者の返信の thread は数えない) を数えて
 //                                    担当 session に send と同じ届け方で依頼する。開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まない。待ち先 (blocked_by) が未完了のタスクは片付けだけで残件を数えない。session も thread も無ければ head branch の worktree が残る repo で起動する (1 回 1 件)。
+//                                    --stalled-instructions を渡すと、枠の中 (起動済みで PR が ready になる前) で止まっている作業も拾う: idle の session に続きを頼み (1 回 2 件まで)、
+//                                    終了済みはタスクの dir で起動し直す。2 日以上動いていなければ --away-instructions の文面を先頭に足す。
+//                                    担当 session が聞き返し中の PR・作業は、見送らずに要確認にする (session が動き出せば外れる)。
 //                                    歯止め: 同じ残件 (head と種類・件数) に再送しない / 1 PR 3 回まで / 依頼後に log「回収: 人に残した」・1 日変化なし・
 //                                    check の hold は要確認 (残件か head が変わるまで触らない。移したときだけ Mac 通知)。状態は ~/.claude/plans/.tasks/collect-state.json。
 //                                    ~/.claude/local.json の collect.rules ([{dir, check, resolver, notes}]、dir 部分一致の最初の 1 件) で repo 固有の判定を注入する:
@@ -154,6 +157,15 @@ const SCRIPT = fileURLToPath(import.meta.url);
 const BIN_DIR = path.dirname(SCRIPT);
 const env = process.env;
 const HOME = env.HOME || os.homedir();
+
+// 通知のクリック (terminal-notifier の -execute) や GUI、hook から呼ばれると PATH が最小限で、tmux / gh / t3 が見つからない。
+// 通知クリックが tmux の focus に失敗して PR の URL にフォールバックしていたのはこれが原因。よくある置き場を PATH の末尾に足す
+// (env は process.env と同じ参照なので、spawn した子プロセスにも効く。既に PATH にあるものは優先順を変えない)
+{
+  const have = new Set((env.PATH || '').split(':'));
+  const extra = ['/opt/homebrew/bin', '/usr/local/bin', `${HOME}/.local/bin`, `${HOME}/.local/share/mise/shims`].filter(d => !have.has(d));
+  if (extra.length) env.PATH = [env.PATH, ...extra].filter(Boolean).join(':');
+}
 
 const CLAUDE_DIR = env.CLAUDE_CONFIG_DIR || `${HOME}/.claude`;
 // 個人ローカルの設定 (git 管理外。org 固有の値を置く: workRunner と、dotfiles-privacy の確認が使う privacyTermsDeny)。テンプレートは dotfiles の claude/local.json
@@ -1862,7 +1874,7 @@ function threadState(bin, tid) {
   if (r.code !== 0) return { error: chomp(r.stderr) || chomp(r.stdout) || `exit ${r.code}` };
   try {
     const th = JSON.parse(r.stdout).thread ?? {};
-    return { status: alt(th.status, ''), running: !isNull(th.activeRunId ?? null), pending: Number(th.pendingRequestCount ?? 0), archived: th.archived === true };
+    return { status: alt(th.status, ''), running: !isNull(th.activeRunId ?? null), pending: Number(th.pendingRequestCount ?? 0), archived: th.archived === true, settled: th.settled === true };
   } catch (e) { return { error: `t3 thread show の出力を読めません: ${e.message}` }; }
 }
 function deliver(id, msg, { spawnDir = '', spawnBackend = '', aliveOnly = false, dry = false } = {}) {
@@ -1962,6 +1974,37 @@ const COLLECT_MAX_SENDS = 3;
 const COLLECT_STALE_SEC = 86400;
 const collectStateFile = () => `${TASKS_DIR}/collect-state.json`;
 const COLLECT_HUMAN = '回収: 人に残した';
+const COLLECT_WAITING = '担当 session が聞き返し中';
+const COLLECT_NO_REPO = 'session 終了・repo が見つからない';
+// 枠の中で止まっている作業への依頼: 1 回の上限と、「離れていた」とみなす日数 (これ以上なら最新の取り込みから始めさせる)
+const COLLECT_NUDGE_MAX = 2;
+const COLLECT_AWAY_DAYS = 2;
+// 担当 session が最後に動いてからの秒数。session の記録 (transcript) の末尾から、最後の発言 (user / assistant) の時刻を読む。
+// ファイルの更新時刻は使わない (再起動や設定の記録でも更新される)。読めなければタスクの更新時刻
+function sessionAwaySec(t, nowe) {
+  let last = 0;
+  if (t.session_id) {
+    for (const d of listDir(`${CLAUDE_DIR}/projects`)) {
+      const f = `${CLAUDE_DIR}/projects/${d}/${t.session_id}.jsonl`;
+      let fd;
+      try { fd = fs.openSync(f, 'r'); } catch { continue; }
+      try {
+        const size = fs.fstatSync(fd).size, len = Math.min(size, 1 << 20), buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, size - len);
+        for (const line of buf.toString('utf8').split('\n')) {
+          if (!line.includes('"timestamp"')) continue;
+          let j;
+          try { j = JSON.parse(line); } catch { continue; }
+          if (j.type !== 'user' && j.type !== 'assistant') continue;
+          const at = Date.parse(j.timestamp ?? '') / 1000;
+          if (at > last) last = at;
+        }
+      } finally { fs.closeSync(fd); }
+    }
+  }
+  if (!last) last = Date.parse(t.updated ?? '') / 1000 || nowe;
+  return Math.max(0, nowe - last);
+}
 
 // local.json の <key>.rules から dir に一致する最初の規則 (無ければ null)。<key>.notes は全体の一言
 // 別の自動処理が「人に引き渡した」印として付けるラベル (collect.rules の handoff_label を集める)
@@ -2074,13 +2117,15 @@ function notifyMac(title, msg, url = '', taskId = '') {
 }
 
 async function cmdCollect(args) {
-  let json = false, dry = false, holds = false, instructions = '', release = '';
+  let json = false, dry = false, holds = false, instructions = '', release = '', stalledInstr = '', awayInstr = '';
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json') json = true;
     else if (a === '--dry-run') dry = true;
     else if (a === '--holds') holds = true;
     else if (a === '--instructions') instructions = args[++i] ?? '';
+    else if (a === '--stalled-instructions') stalledInstr = args[++i] ?? '';
+    else if (a === '--away-instructions') awayInstr = args[++i] ?? '';
     else if (a === '--release') release = args[++i] ?? '';
     else die(`collect: 不明な引数 ${a}`);
   }
@@ -2089,7 +2134,7 @@ async function cmdCollect(args) {
     lock();
     let st = {};
     try { st = readJson(collectStateFile()); } catch { st = {}; }
-    const key = st[release] ? release : `untasked:${release}`;
+    const key = st[release] ? release : st[`stalled:${release}`] ? `stalled:${release}` : `untasked:${release}`;
     const hit = st[key];
     if (hit) { delete st[key]; writeJsonAtomic(collectStateFile(), st); }
     unlock();
@@ -2102,7 +2147,7 @@ async function cmdCollect(args) {
     // 要確認 (人が拾うもの) の一覧。PR は読まず、前回までの状態だけを出す
     let st = {};
     try { st = readJson(collectStateFile()); } catch { st = {}; }
-    const rows = Object.entries(st).filter(([, v]) => v?.hold).map(([k, v]) => ({ ref: k.replace(/^untasked:/, ''), id: v.id, reason: v.hold, days: Math.floor((epochNow() - (v.held_at ?? epochNow())) / 86400) }));
+    const rows = Object.entries(st).filter(([, v]) => v?.hold).map(([k, v]) => ({ ref: k.startsWith('stalled:') ? '(枠の中)' : k.replace(/^untasked:/, ''), id: v.id, reason: v.hold, days: Math.floor((epochNow() - (v.held_at ?? epochNow())) / 86400) }));
     if (json) { out(toJSON(rows)); return; }
     out(rows.length ? sortBy(rows, r => [-r.days, r.ref]).map(r => `${r.id} ${r.ref} (${r.days} 日): ${r.reason}`).join('\n') : '要確認なし');
     return;
@@ -2134,9 +2179,8 @@ async function cmdCollect(args) {
       continue;
     }
     // 待ち先 (blocked_by) が未完了のタスクは残件を数えない。上流の結論で PR の中身が変わりうるので、今の PR を直させない
-    // (merge 済みの片付けは上で済ませる。要確認の状態は消さずに残す。待ち先が閉じれば次の回から数える)
+    // (merge 済みの片付けは上で済ませる。待ち先を待つ間は回収の対象外なので、要確認の状態も捨てる。待ち先が閉じれば次の回から数え直す)
     if (t.blocking.length > 0) {
-      for (const f of prs) seen.add(f.ref);
       R.blocked.push({ id: t.id, title: t.title, blocking: t.blocking });
       continue;
     }
@@ -2181,6 +2225,8 @@ async function cmdCollect(args) {
       const sig = `${f.head_sha} ${residuals.map(x => `${x.kind}:${x.count}`).sort().join(',')}`;
       const st = prev ? { ...prev } : { id: t.id, sent: 0, sig: '', last_sent: 0, hold: '' };
       if (st.sig !== sig && st.hold) { st.hold = ''; st.sent = 0; }
+      // 聞き返しで止まっていた session が動き出したら、要確認を外す
+      if (st.hold === COLLECT_WAITING && t.live !== 'waiting') st.hold = '';
       const toHold = reason => {
         st.hold = reason; st.held_at = nowe; st.sig = sig;
         R.held.push({ ...brief, reason, held_at: nowe });
@@ -2202,7 +2248,7 @@ async function cmdCollect(args) {
         const hasThread = t.t3_thread_id !== '' || t.session_alive;
         if (!hasThread) {
           const w = headWorktree(t.dir, f.repo.split('/')[1], f.head_ref);
-          if (w.root === '') { toHold('session 終了・repo が見つからない'); state[f.ref] = st; continue; }
+          if (w.root === '') { toHold(COLLECT_NO_REPO); state[f.ref] = st; continue; }
           if (spawned >= 1) { R.skipped.push({ ...brief, reason: '起動は 1 回 1 件 (次回)' }); state[f.ref] = st; continue; }
           spawnDir = w.root;
           msg = (w.path !== ''
@@ -2214,7 +2260,9 @@ async function cmdCollect(args) {
           if (d.via === 'spawn') spawned++;
           st.sent += 1; st.sig = sig; st.last_sent = nowe;
           R.sent.push({ ...brief, via: d.via, count: st.sent });
-        } else R.skipped.push({ ...brief, reason: d.reason });
+        } else if (d.skip === 'waiting') toHold(COLLECT_WAITING); // 聞き返し中は人が答えるまで進まないので、見送らずに人に渡す
+        else if (d.skip) R.skipped.push({ ...brief, reason: d.reason });
+        else R.errors.push({ id: t.id, ref: f.ref, error: d.reason }); // 送信・起動の失敗は見送りに混ぜず、エラーとして見せる
       }
       state[f.ref] = st;
     }
@@ -2244,11 +2292,88 @@ async function cmdCollect(args) {
       R.held.push({ id: '-', title: x.title, ref, url: x.url, residuals: [], sent: 0, human: '', reason, held_at: nowe });
     }
   }
+  // 5. 枠の中 (起動してから PR が ready になるまで) で止まっている作業を拾う。数えるのは解放 (dispatch) が枠に数えるのと同じ集合。
+  //    PR の残件は無いので「枠の中にいて session が動いていない」ことを残件とみなし、届け先の状態で分ける:
+  //    実行中は触らない / 聞き返し中は人に渡す / idle は続きを頼む / 終了済みは起動し直す (1 回 1 件)。
+  //    歯止めは PR と同じ (同じ段・同じ commit には再送しない / 3 回まで / 1 日変化なし・「人に残した」は要確認)。文面の方針が無ければこの段は動かさない
+  if (dry || stalledInstr.trim()) {
+    const acted = new Set([R.merged, R.sent, R.held, R.holding, R.skipped, R.errors, R.blocked, R.gated].flat().map(x => x.id));
+    const factsOf = new Map(facts.map(x => [x.t.id, x.prs]));
+    let nudged = 0;
+    for (const t of e.tasks.filter(t => t.type === 'work' && t.status === 'running' && !acted.has(t.id))) {
+      const g = gateOf(t, td);
+      if (g === 'start' || g === 'hold' || t.blocking.length > 0) continue;
+      const prs = factsOf.get(t.id) ?? [];
+      const drafts = prs.filter(f => f.draft === true && f.state === 'OPEN');
+      if (prs.length && !drafts.length) continue; // PR が ready (枠を出ている)
+      const key = `stalled:${t.id}`;
+      const prev = state[key] ?? null;
+      seen.add(key);
+      if (t.live === 'busy') { if (prev && prev.hold === COLLECT_WAITING) delete state[key]; continue; }
+      const stage = t.stage === '' ? 'impl' : t.stage;
+      const away = Math.floor(sessionAwaySec(t, nowe) / 86400);
+      const where = drafts.length ? `draft の PR ${drafts.map(f => f.url).join(' ')}` : 'PR なし';
+      const sig = `${stage} ${drafts.map(f => f.head_sha).join(',') || 'no-pr'}`;
+      const st = prev ? { ...prev } : { id: t.id, sent: 0, sig: '', last_sent: 0, hold: '' };
+      if (st.hold && (st.sig !== sig || (st.hold === COLLECT_WAITING && t.live !== 'waiting'))) { st.hold = ''; if (st.sig !== sig) st.sent = 0; }
+      // 要確認のまま session が閉じられたら、ready になっていない作業を置き去りにしない。要確認を外して続きを頼む。
+      // 閉じた = tmux の session が終了して thread も無い / thread が対応済み (同じ thread に送る) / thread がアーカイブ済み (起動し直す)。
+      // thread を閉じることと done は別 (途中で閉じることがある)。done にするのは PR がすべて merge 済みのときだけ
+      const th = t.t3_thread_id !== '' && !t.session_alive && t3Bin() ? threadState(t3Bin(), t.t3_thread_id) : null;
+      const noThread = t.t3_thread_id === '' || th?.archived === true;
+      const gone = !t.session_alive && (noThread || th?.settled === true);
+      if (st.hold && st.hold !== COLLECT_NO_REPO && gone) { st.hold = ''; st.sent = 0; }
+      const brief = { id: t.id, title: t.title, ref: drafts[0]?.ref ?? 'PR なし', url: drafts[0]?.url ?? '', residuals: [`枠の中で止まっている (${where}、段 ${stage}、${away} 日動いていない)`], sent: st.sent,
+        human: alt((t.log ?? []).filter(l => typeof l?.msg === 'string' && l.msg.startsWith(COLLECT_HUMAN)).at(-1)?.msg, '').replace(COLLECT_HUMAN, '').replace(/^[:：\s]+/, '') };
+      const toHold = reason => { st.hold = reason; st.held_at = nowe; st.sig = sig; R.held.push({ ...brief, reason, held_at: nowe }); };
+      if (st.hold) { R.holding.push({ ...brief, reason: st.hold, held_at: st.held_at ?? nowe, days: Math.floor((nowe - (st.held_at ?? nowe)) / 86400) }); state[key] = st; continue; }
+      const humanLeft = (t.log ?? []).some(l => typeof l?.msg === 'string' && l.msg.startsWith(COLLECT_HUMAN) && Date.parse(l.at) / 1000 > st.last_sent);
+      if (t.live === 'waiting') toHold(COLLECT_WAITING);
+      else if (st.sent > 0 && humanLeft) toHold('人の判断待ち (session が人に残した)');
+      else if (st.sig === sig && st.sent > 0) {
+        if (nowe - st.last_sent >= COLLECT_STALE_SEC) toHold('依頼から 1 日たっても変化なし');
+        else R.skipped.push({ ...brief, reason: '同じ状態に依頼済み' });
+      } else if (st.sent >= COLLECT_MAX_SENDS) toHold(`${COLLECT_MAX_SENDS} 回依頼しても ready にならず`);
+      else if (nudged >= COLLECT_NUDGE_MAX) R.skipped.push({ ...brief, reason: `続きの依頼は 1 回 ${COLLECT_NUDGE_MAX} 件 (次回)` });
+      else {
+        let msg = [
+          `回収 (claude-task collect) からの依頼です。${t.id} は起動済みですが、PR が ready になっていません (${where}、段 ${stage}、${away} 日動いていない)。`,
+          ...(away >= COLLECT_AWAY_DAYS && awayInstr.trim() ? [awayInstr.trim()] : []),
+          workRunnerBrief(t.id),
+          stalledInstr.trim(),
+          `人の判断が要って進められないときだけ \`claude-task log ${t.id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して止まってください。`,
+        ].join('\n');
+        let spawnDir = '';
+        if (noThread && !t.session_alive) {
+          const root = t.dir === '' ? '' : expandDir(t.dir);
+          if (root === '' || !isDir(root)) { toHold(COLLECT_NO_REPO); state[key] = st; continue; }
+          if (spawned >= 1) { R.skipped.push({ ...brief, reason: '起動は 1 回 1 件 (次回)' }); state[key] = st; continue; }
+          spawnDir = root;
+          msg = '以前の担当 session は終了しています。この repo の worktree (git worktree list) と branch に途中の作業が残っていれば、そこから続けてください (無ければ新しく始める)。\n'
+            + (brief.human ? `以前の session は「${brief.human}」を人に残して止まっていました。タスクの log (claude-task brief ${t.id}) に答えが無ければ、同じ点で止まって構いません。\n` : '') + msg;
+        }
+        const d = deliver(t.id, msg, { spawnDir, spawnBackend: spawnDir ? 't3' : '', dry });
+        if (d.ok) {
+          if (d.via === 'spawn') spawned++;
+          nudged++;
+          st.sent += 1; st.sig = sig; st.last_sent = nowe;
+          R.sent.push({ ...brief, via: d.via, count: st.sent });
+        } else if (d.skip) R.skipped.push({ ...brief, reason: d.reason });
+        else R.errors.push({ id: t.id, ref: brief.ref, error: d.reason });
+      }
+      state[key] = st;
+    }
+  } else for (const k of Object.keys(state)) if (k.startsWith('stalled:')) seen.add(k);
   // 閉じた・タスクから外れた PR の状態は捨てる
+  seen.add('_errors'); // 下で使う、前回のエラーの印
   for (const k of Object.keys(state)) if (!seen.has(k)) delete state[k];
+  // エラーは中身が変わった回だけ人に知らせる (同じエラーが続く間は 30 分ごとに鳴らさない)。直れば印を消す
+  const errSig = R.errors.map(x => `${x.id} ${x.ref} ${x.error}`).sort().join('\n');
+  const errorsChanged = errSig !== '' && errSig !== (state._errors?.sig ?? '');
+  if (errSig) state._errors = { sig: errSig }; else delete state._errors;
   if (!dry) writeJsonAtomic(collectStateFile(), state);
   const d = new Date();
-  const parts = [['merge 済み', R.merged], ['解消', R.resolved], ['依頼', R.sent], ['要確認へ', R.held], ['見送り', R.skipped], ['読めない', R.errors], ['未 merge で close', R.closed_unmerged]]
+  const parts = [['merge 済み', R.merged], ['解消', R.resolved], ['依頼', R.sent], ['要確認へ', R.held], ['見送り', R.skipped], ['エラー', R.errors], ['未 merge で close', R.closed_unmerged]]
     .filter(([, v]) => v.length).map(([k, v]) => `${k} ${v.length} 件`);
   const L = [`[${p2(d.getMonth() + 1)}/${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}]${dry ? ' (dry-run)' : ''} ${parts.length ? parts.join('、') : '対象なし'}${R.holding.length ? ` (要確認 ${R.holding.length} 件は据え置き)` : ''}`];
   // 明細は動いたものだけ出す (何も無い回は 1 行で終わる)。据え置きの要確認は件数だけ (一覧は --holds)。1 件 = 見出し行 + 残件の行
@@ -2258,14 +2383,14 @@ async function cmdCollect(args) {
     for (const r of x.residuals ?? []) L.push(`    ・${r}`);
   };
   const section = (name, rows, note) => { if (rows.length) { L.push('', `■ ${name}`); for (const x of rows) item(x, note(x)); } };
-  section('読めない (点検できなかった)', R.errors, x => x.error);
+  section('エラー (点検・依頼ができなかった)', R.errors, x => x.error);
   section('要確認へ移した (人が見る)', R.held, x => x.reason);
   section('依頼した', R.sent, x => `${x.via}、${x.count} 回目`);
   section('見送った (次回また試す)', R.skipped, x => x.reason);
   section('解消した', R.resolved, () => '');
   section('merge 済み (done にする)', R.merged, () => '');
   section('未 merge で close された', R.closed_unmerged, () => '');
-  if (json) { out(toJSON({ ...R, text: L.join('\n') })); return; }
+  if (json) { out(toJSON({ ...R, errors_changed: errorsChanged, text: L.join('\n') })); return; }
   out(L.join('\n'));
 }
 
