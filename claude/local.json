@@ -17,5 +17,10 @@
     "project": "",
     "artifact": "",
     "exclude": []
+  },
+  "prBoard": {
+    "project": "",
+    "artifact": "",
+    "search": ""
   }
 }

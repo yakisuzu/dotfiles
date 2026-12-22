@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PR とルーチンの状況</title>
+<meta name="claude:search" content="自分の ready の PR と定期ルーチンの状況を 1 か所で見る一覧。PR はマージ候補 (見なくてよい理由のジャンルごと)・マージ前に確認・見て判断・他者レビュー待ちに分かれ、確認の済みを付けられる。見なくてよい変更のルール案も並ぶ。もう 1 つのタブにルーチンの最新の実行結果と最終報告が並ぶ。受信箱、ダッシュボード。">
+<style>
+/* Layout: 上に件数の帯、タブで PR とルーチン。PR は「次にすること」の順に区分し、その中を repo でまとめる */
+:root{--bg:#f6f7f8;--surface:#fff;--fg:#1c2127;--muted:#5d6872;--line:#dde1e5;--accent:#2457c5;
+--bad:#b3261e;--bad-bg:#fbe9e7;--warn:#8a5a00;--warn-bg:#fff2d6;--ok:#1d6b3a;--ok-bg:#e3f3e8;--none:#5d6872;--none-bg:#eceff1;
+--font:"Hiragino Sans","Noto Sans JP",system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14181c;--surface:#1c2228;--fg:#e6e9ec;--muted:#98a3ad;--line:#2f3841;--accent:#7ea6ff;
+--bad:#ff8a80;--bad-bg:#3a1f1d;--warn:#f2c35b;--warn-bg:#3a2e12;--ok:#7fd49c;--ok-bg:#16301f;--none:#98a3ad;--none-bg:#262e35;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14181c;--surface:#1c2228;--fg:#e6e9ec;--muted:#98a3ad;--line:#2f3841;--accent:#7ea6ff;
+--bad:#ff8a80;--bad-bg:#3a1f1d;--warn:#f2c35b;--warn-bg:#3a2e12;--ok:#7fd49c;--ok-bg:#16301f;--none:#98a3ad;--none-bg:#262e35;color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 var(--font);padding-block:max(20px,env(safe-area-inset-top,0px)) 32px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:1000px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+h1{font-size:21px;margin:0;text-wrap:balance}h2{font-size:15px;margin:0;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}h2 .n{font-variant-numeric:tabular-nums}
+h3{font:600 12px var(--mono);color:var(--muted);margin:6px 0 0}
+a{color:var(--accent)}button{font:inherit}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sub{color:var(--muted);font-size:12px;font-weight:400}.alert{color:var(--bad);font-weight:600}
+.head{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline;justify-content:space-between}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line)}
+.tabs a{padding:8px 14px;text-decoration:none;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs a[aria-current="page"]{color:var(--fg);font-weight:600;border-color:var(--accent)}
+.view,.sec,.list{display:flex;flex-direction:column;gap:8px;min-width:0}.view{gap:24px}
+.filters{display:flex;gap:6px;flex-wrap:wrap}
+.btn{font-size:12px;border:1px solid var(--line);background:var(--surface);color:var(--fg);border-radius:6px;padding:4px 10px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}.btn[aria-pressed="true"]{border-color:var(--accent);color:var(--accent);font-weight:600}
+.row{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--line);border-radius:6px;padding:10px 14px;display:flex;flex-direction:column;gap:6px;min-width:0;overflow-wrap:anywhere}
+.row.k-auto{border-left-color:var(--ok)}.row.k-before{border-left-color:var(--warn)}.row.k-bad{border-left-color:var(--bad)}
+.rtop{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}.t{font-weight:600}
+.pill{display:inline-block;padding:1px 9px;border-radius:10px;font-size:12px;font-weight:600;max-width:100%;color:var(--none);background:var(--none-bg);text-decoration:none}
+.p-ok{color:var(--ok);background:var(--ok-bg)}.p-warn{color:var(--warn);background:var(--warn-bg)}.p-bad{color:var(--bad);background:var(--bad-bg)}.p-run{color:var(--accent)}
+.chk{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;border-top:1px solid var(--line);padding-top:6px}
+.chk>div{min-width:0}.chk .btn{flex:none}.chk.done{color:var(--muted)}.chk.done .w{text-decoration:line-through}
+.q{padding-left:10px;border-left:2px solid var(--line);color:var(--muted);font-size:12px}
+.empty{padding:20px;color:var(--muted);text-align:center;background:var(--surface);border:1px solid var(--line);border-radius:6px}
+details summary{cursor:pointer;color:var(--muted);font-size:13px}
+details pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;font:inherit;font-size:13px;max-height:420px;overflow:auto}
+details>.list{margin-top:8px}
+</style></head><body>
+<main>
+  <div class="head"><h1>PR とルーチンの状況</h1><div class="sub" id="updated">読み込み中…</div></div>
+  <nav class="tabs" aria-label="表示の切り替え"><a href="#prs" id="tab-prs">PR</a><a href="#routines" id="tab-routines">ルーチン</a></nav>
+  <div class="sub alert" id="err" role="status" hidden></div>
+  <div class="view" id="v-prs"></div>
+  <div class="view" id="v-routines" hidden></div>
+</main>
+<script>
+(function(){
+var $=function(i){return document.getElementById(i)};
+var S={board:null,routines:[],meta:null,done:{},repo:"",cat:"すべて",loaded:false},db=null;
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+function add(p){for(var i=1;i<arguments.length;i++)if(arguments[i])p.appendChild(arguments[i]);return p}
+function fmt(s){var d=new Date(s||NaN);return isNaN(d)?"-":d.toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}
+function days(s){return Math.max(0,Math.floor((Date.now()-Date.parse(s))/864e5))}
+function link(x,u,c){var ok=typeof u==="string"&&u.indexOf("https://")===0,e=el(ok?"a":"span",c,x);if(ok){e.href=u;e.target="_blank";e.rel="noopener"}return e}
+function fail(m){$("err").textContent=m;$("err").hidden=!m}
+function btn(x,on,f){var b=el("button","btn",x);b.type="button";if(on!=null)b.setAttribute("aria-pressed",String(!!on));b.onclick=function(){b.disabled=true;Promise.resolve(f()).catch(function(){fail("保存できませんでした。開き直してからもう一度押してください。")}).then(function(){b.disabled=false})};return b}
+// --- PR
+var CATS=[["before","マージ前に確認","失敗すると動線が止まる確認が残っている"],["look","見て判断","中身を見てマージを決める。残る確認はマージ後でよい"],["review","他者レビュー待ち","承認がないとマージできない"],["first","前提待ち","先に入れる PR や issue がある"],["judging","判断待ち","次の更新で分類する"],["blocked","まだマージできない","理由が無くなると上に移る"]];
+var WHO={claude:"Claude が画面で確認",human:"人が確認",observe:"反映後にログを見る"};
+function key(p,c){return p.id+"_"+String(c.id).replace(/[^\w-]/g,"-")}
+function isDone(p,c){return !!S.done[key(p,c)]}
+function cat(p){if(p.cat==="before"&&p.checks.filter(function(c){return c.when==="before"}).every(function(c){return isDone(p,c)}))return p.merge==="auto"?"auto":"look";return p.cat}
+// マージ候補は、見なくてよい理由 (ジャンル) ごとに 1 区分にする。ジャンルの定義は一覧のデータが持つ
+function genre(p){return p.condition}
+function sections(){return (S.board.genres||[]).map(function(x){return ["auto","マージ候補："+x.name,x.note,x.name]}).concat(CATS)}
+// ルール案は読むだけ。採否は session で伝え、採用したものを claude-pr-board に commit する
+function drawRules(v,all){
+  var rs=S.board.proposals||[];if(!rs.length)return;
+  var s=el("section","sec"),h=el("h2");add(h,el("span",null,"ルール案"),el("span","n",String(rs.length)),el("span","sub","見ずにマージしてよい変更の型。採否は Claude の session に伝える"));add(s,h);
+  rs.forEach(function(x,i){var r=el("div","row"),l=el("div");add(r,el("div","t",(i+1)+". "+x.name),el("div",null,x.rule),el("div","sub","見逃しうること: "+x.risk));
+    add(l,el("span","sub","当てはまる PR: "));x.prs.map(function(id){return all.find(function(p){return p.id===id})}).filter(Boolean).forEach(function(p,j){if(j)add(l,document.createTextNode("、"));var a=link(p.repo+"#"+p.number,p.url);a.title=p.title;add(l,a)});add(r,l);add(s,r)});
+  add(v,s)}
+function check(p,c,showWhen){
+  var d=isDone(p,c),r=el("div","chk"+(d?" done":"")),l=el("div");
+  add(l,el("div","w",c.text),el("div","sub",[c.id,showWhen&&c.when?(c.when==="before"?"マージ前":"マージ後"):"",WHO[c.who]||"",c.risk].filter(Boolean).join(" · ")));
+  add(r,l);
+  if(db)add(r,btn(d?"確認済みを取り消す":"確認した",null,function(){var x=db.collection("done").doc(key(p,c));return d?x.delete():x.set({pr:p.id,check:c.id,at:new Date().toISOString()})}));
+  return r}
+function prRow(p,k){
+  var r=el("div","row k-"+k),top=el("div","rtop"),w=days(p.since);
+  add(top,link("#"+p.number,p.url),link(p.title,p.url,"t"));
+  add(top,el("span","sub","ready から "+w+" 日 · "+p.lines+" 行"+(p.task?" · "+p.task.id:"")),p.report_url?link("評価報告",p.report_url,"sub"):null,p.approved?el("span","pill p-ok","承認済み"):null);
+  add(r,top);
+  if((p.first||[]).length){var fr=el("div");add(fr,el("span","sub","先に: "));p.first.forEach(function(x,i){if(i)add(fr,document.createTextNode("、"));add(fr,link(x.text,x.url))});add(r,fr)}
+  if(p.why.length)add(r,el("div","sub",p.why.join("、")));
+  if(p.reason)add(r,el("div",null,p.reason));
+  var before=p.checks.filter(function(c){return c.when==="before"}),after=p.checks.filter(function(c){return c.when!=="before"});
+  before.forEach(function(c){add(r,check(p,c,k!=="before"))});
+  if(after.length){var d=el("details");add(d,el("summary",null,"マージ後に確認 "+after.length+" 件"));var li=el("div","list");after.forEach(function(c){add(li,check(p,c,false))});add(d,li);add(r,d)}
+  return r}
+function byRepo(box,items,row){var g={};items.forEach(function(p){(g[p.repo]=g[p.repo]||[]).push(p)});Object.keys(g).sort(function(a,b){return g[b].length-g[a].length||a.localeCompare(b)}).forEach(function(k){add(box,el("h3",null,k+" "+g[k].length));g[k].forEach(function(p){add(box,row(p))})})}
+function drawPrs(){
+  var v=$("v-prs");v.textContent="";
+  if(!S.board){add(v,el("div","empty",S.loaded?"PR の一覧はまだありません。次の更新で表示されます。":"読み込み中…"));return}
+  var all=S.board.items||[],repos={};all.forEach(function(p){repos[p.repo]=(repos[p.repo]||0)+1});
+  var fl=el("div","filters");add(fl,btn("すべて "+all.length,!S.repo,function(){S.repo="";draw()}));
+  Object.keys(repos).sort(function(a,b){return repos[b]-repos[a]}).forEach(function(n){add(fl,btn(n+" "+repos[n],S.repo===n,function(){S.repo=n;draw()}))});add(v,fl);
+  var on=function(p){return !S.repo||p.repo===S.repo},old=function(a,b){return Date.parse(a.since)-Date.parse(b.since)};
+  drawRules(v,all);
+  sections().forEach(function(c){
+    var its=all.filter(function(p){return on(p)&&cat(p)===c[0]&&(!c[3]||genre(p)===c[3])}).sort(old);if(!its.length)return;
+    var s=el("section","sec"),h=el("h2");add(h,el("span",null,c[1]),el("span","n",String(its.length)),el("span","sub",c[2]));add(s,h);
+    byRepo(s,its,function(p){return prRow(p,c[0])});add(v,s)});
+  if(!all.filter(on).length)add(v,el("div","empty","ready の PR はありません。"));
+  var rel=(S.board.released||[]).filter(on).map(function(p){return Object.assign({},p,{left:p.checks.filter(function(c){return !isDone(p,c)})})}).filter(function(p){return p.left.length});
+  if(rel.length){var s=el("section","sec"),h=el("h2");add(h,el("span",null,"リリース前の確認"),el("span","n",String(rel.length)),el("span","sub","マージ済みの PR に残っている確認"));add(s,h);
+    byRepo(s,rel,function(p){var r=el("div","row"),t=el("div","rtop");add(t,link("#"+p.number,p.url),link(p.title,p.url,"t"),el("span","sub","merge "+fmt(p.merged_at)));add(r,t);p.left.forEach(function(c){add(r,check(p,c,true))});return r});add(v,s)}
+}
+// --- ルーチン
+var RC=["すべて","失敗","確認待機","成功","実行中"],RP={"失敗":"p-bad","確認待機":"p-warn","成功":"p-ok","実行中":"p-run"};
+function bad(r){return r.last_category==="失敗"||r.last_category==="確認待機"||!!r.anomaly}
+function drawRoutines(){
+  var v=$("v-routines");v.textContent="";var fl=el("div","filters");
+  RC.forEach(function(c){var n=c==="すべて"?S.routines.length:S.routines.filter(function(r){return r.last_category===c}).length;add(fl,btn(c+" "+n,S.cat===c,function(){S.cat=c;draw()}))});add(v,fl);
+  var ls=el("div","list"),its=S.routines.filter(function(r){return S.cat==="すべて"||r.last_category===S.cat}).sort(function(a,b){return (bad(b)-bad(a))||String(b.last_fired_at||"").localeCompare(String(a.last_fired_at||""))});
+  if(!its.length)add(ls,el("div","empty",S.routines.length?"この分類のルーチンはありません。":S.loaded?"見回りが実行されると、ここに表示されます。":"読み込み中…"));
+  its.forEach(function(r){
+    var k=el("div","row"+(r.last_category==="失敗"||r.anomaly?" k-bad":r.last_category==="確認待機"?" k-before":"")),t=el("div","rtop"),s=r.duration_s;
+    add(t,link(r.name||r.id,r.url,"t"),r.last_category?el("span","pill "+(RP[r.last_category]||""),r.last_category):null,el("span","sub",fmt(r.last_fired_at)+(s!=null?" · "+(s>=60?Math.round(s/60)+" 分":s+" 秒"):"")),r.run_url?link("実行を開く",r.run_url):null);add(k,t);
+    if(r.anomaly)add(k,el("div","alert","異常: "+r.anomaly));if(r.evidence)add(k,el("div","q",r.evidence));
+    var p=r.final_report||"";if(p){var d=el("details");add(d,el("summary",null,p.replace(/\s+/g," ").slice(0,110)+(p.length>110?"…":"")),el("pre",null,p));add(k,d)}else add(k,el("div","sub","最終報告はまだ取得していません"));
+    add(ls,k)});add(v,ls)}
+function draw(){
+  var tab=location.hash==="#routines"?"routines":"prs",prob=S.routines.filter(bad).length,n=S.board?(S.board.items||[]).filter(function(p){return ["blocked","judging","first"].indexOf(cat(p))<0}).length:0;
+  ["prs","routines"].forEach(function(k){$("v-"+k).hidden=k!==tab;if(k===tab)$("tab-"+k).setAttribute("aria-current","page");else $("tab-"+k).removeAttribute("aria-current")});
+  $("tab-prs").textContent="PR"+(S.board?" "+n:"");$("tab-routines").textContent="ルーチン"+(prob?" 問題 "+prob:"");
+  var at=tab==="prs"?S.board&&S.board.updated_at:S.meta&&S.meta.last_run_at;$("updated").textContent=at?"最終更新 "+fmt(at):S.loaded?"まだ更新されていません":"読み込み中…";
+  drawPrs();drawRoutines()}
+addEventListener("hashchange",draw);draw();
+(async function(){
+  try{db=await claude.use("db")}catch(e){}
+  if(!db){S.loaded=true;fail("データを読み込めませんでした。サインインして開き直してください。");draw();return}
+  var bad=function(){fail("一部のデータを読み込めませんでした。開き直してください。")};
+  var map=function(s){var o={};s.docs.forEach(function(d){o[d.id]=d.data()});return o};
+  setTimeout(function(){S.loaded=true;draw()},10000);
+  db.doc("prs/board").onSnapshot(function(s){S.board=s.exists?s.data():null;S.loaded=true;draw()},bad);
+  db.collection("done").onSnapshot(function(s){S.done=map(s);draw()},bad);
+  db.collection("routines").onSnapshot(function(s){S.routines=s.docs.map(function(d){return Object.assign({},d.data(),{id:d.id})});draw()},bad);
+  db.doc("meta/state").onSnapshot(function(s){S.meta=s.exists?s.data():null;draw()},bad);
+})();
+})();
+</script>
+</body></html>

@@ -7,22 +7,22 @@
 ## 1. 位置づけ
 
 - session を repo ごとに手動で立てる運用だと、入口が分散し、残タスク・依存・待ちを横断で見る場所がない。
-- claude-session-deps が「自分の PR」起点で merge blocker を見るのに対し、こちらは「依頼 (タスク)」起点。依頼 → 振り分け → session → PR を追う上位層。
-- 依存は一方向: claude-task は claude-session-deps を知らない。逆方向の連携 (graph へのタスク層追加) は deps 側の任意機能。
+- PR 一覧 (`claude-pr-board`) が「自分の PR」起点で次にすることを見るのに対し、こちらは「依頼 (タスク)」起点。依頼 → 振り分け → session → PR を追う上位層。
+- 依存は一方向: PR 一覧は claude-task の出力 (タスク・前提待ち・保留) を読む。claude-task は PR 一覧を知らない。
 
 ## 2. 状態の正はファイル、書き込みは CLI のみ
 
 - **決定**: `~/.claude/plans/.tasks/T-<n>.json` を正とし、書き込みは `claude-task` 経由に限定する。
 - **理由**: skill ごとに LLM が直接ファイルを書くと、表記ゆれ (status の値など) と同時書き込みによる破損が起きる。スキーマ・状態遷移・採番を script に固定すれば、その上の skill は自由に足せる (plan INDEX を shell で決定的に生成するのと同じ思想)。
 - **JSON を選んだ理由**: md + frontmatter は bash/awk のパースが壊れやすいため使わず、jq でも読める JSON にする。人間は `claude-task show` / `ls` で読む。
-- **保存場所**: `~/.claude/tasks/` は Claude Code 本体が使用中のため避け、`.active` / `.deps` と並ぶ `~/.claude/plans/.tasks/` に置く。dotfiles の git 管理外。
+- **保存場所**: `~/.claude/tasks/` は Claude Code 本体が使用中のため避け、`.active` と並ぶ `~/.claude/plans/.tasks/` に置く。dotfiles の git 管理外。
 - **排他**: 全書き込みを単一の mkdir ロック下で実行し、tmp + mv で置き換える。60 秒超のロックは残骸とみなして奪う。
 
 ## 3. 保存する状態と導出する状態
 
 - **保存**: 意図と関係 (依頼文、type、parent、dir、priority、blocked_by、担当 session、PR、waiting_on、status = inbox/queued/running/waiting、epic の kids_done)。閉じたタスク (done / dropped) は保存しない (11 章)。
 - **導出 (保存しない)**: epic の子一覧と進捗 (子の parent から)、running タスクの未完了の待ち先 (blocked_by。session が先に動いていても一覧の補足に出し、session が終了していれば「要確認」ではなく「ブロック中」に寄せる)、session 名 (registry の現在値を優先。SessionStart の link 時点では registry に name が未登録のことがあるため、保存値は fallback)、session の生死・busy/idle (`~/.claude/sessions/*.json`、非公式フォーマット)、ブロック中か (blocked_by の status)、repo 名 (dir の git-common-dir)、プロダクト group (`CLAUDE.local.md` の Plan Group mapping)。
-- **理由**: 導出できる値を保存すると実態とずれる。session-deps v3 と同じ方針。idle をそのまま「ユーザーの番」と表示するのは近似 (単に作業が終わっただけの idle もある)。
+- **理由**: 導出できる値を保存すると実態とずれる。idle をそのまま「ユーザーの番」と表示するのは近似 (単に作業が終わっただけの idle もある)。
 - **title は人に伝える名前**: 日本語 10-30 字の短い名詞句で、issue 番号・repo 名は入れない (repo は表示時に導出、番号は body)。報告文ではタスクを番号ではなく title で呼ぶ (番号だけではユーザーに伝わらない)。CLI は長さの目安外を警告のみ (adopt の仮 title が session 名になるため拒否しない)、title 変更は旧値を log に残す。
 - **priority は作業の分類**: 1 復旧 (アラート・脆弱性・テスト復旧) / 2 優先 (問い合わせ・レビュー) / 3 目標 (月目標・顧客約束を含む戦略的作業。表示ラベルは「3 月」と読まれないよう「目標」) / 4 その他 (今ではない)。priority は起動の順を決めるだけで、起動できるかどうかは依存 (blocked_by) と日付ゲートだけで決まる (4 も起動可能に並び、順が最後になる)。CLI の既定は、epic の子なら epic の priority (子だけ 4 のままだと、進行中の epic の子だけ順が後ろに回るため。子ごとに変えたいときだけ明示する)、それ以外は 4 (未分類を急ぎ扱いしない)。引き継ぐのは追加時だけで、epic の priority を後から変えても子には波及しない。優先度変更は旧値を log に残す。
 - **customer / summary は報告用** (epic の子は epic の summary / customer で段落を作る。§9): Slack 報告の相手 (チーム) にとってタスク番号・session・作業状態や細かいタスク名は意味がなく、知りたいのは「どの優先度で、どのお客さんの、どの機能を進めているか」。そのため `ls --slack` は優先度で見出しを切り (epic の子は子自身の priority ではなく epic の priority の段にまとめる。子の priority は段落内の並びにだけ使う。そうしないと子の優先度がばらける epic の見出しが複数の段に重複する)、summary (機能) ごとに「お客さん名: 概要」の段落を出す。段落内のタスクは依存 (blocked_by) が分かるように、待っているタスクを待ち先の下に字下げして並べる (段落外の待ち先は「(「…」の後)」)。タスクが 1 件だけで段落外の待ちも無い段落は見出し行だけにする。優先度 4 (その他) は段落に展開せず、優先度 3 の段の後に「4 その他 N件」の 1 行へ畳む (N は epic を子の数に関わらず 1、epic に属さないタスクを 1 タスク 1 として数えた単純カウント)。保留は優先度を問わず末尾の保留の段に出す。表示するタスクが 0 件の段・段落は見出しも出さない (inbox の dir 未定は未振り分けなので報告に出さない)。customer は特定顧客に紐づかない作業を「全体」、未確認を空 (表示「未確認」) として区別する。
@@ -69,6 +69,7 @@
   | 確かめる-回収 / 確かめる-片付け | `verify-collect.ts` | `claude-task collect`。残件の差し戻し、要確認の通知、merge 後の片付け |
   | 確かめる-見張り | `verify-lanes.ts` | `claude-task lanes --take`。止まったレーンと定期実行を見つけ、必要なときだけ調整役の agent を起動する。仕組みの不具合は自己修正に積む。PR が ready になったら通知する |
   | 人に渡す-ルーチンの見回り | `handoff-routine-watch.ts` | agent がクラウドのルーチンの最新結果を見て、失敗と確認待機だけ通知する。頼む文面は定義に書き、結果を置くページと除外するルーチンは `routineWatch` で注入する |
+  | 人に渡す-PR 一覧 | `handoff-pr-board.ts` | `claude-pr-board`。自分の ready の PR を「次にすること」で分けてページ (`t3/pages/status-board.html`) に出し、マージ候補とマージ前の確認が増えたら通知する。検索条件とページは `prBoard` で注入する |
 
 - **制約**: workflow は T3 の Labs 機能で、T3 が動いている間だけ実行される。起動条件に cron 式は無いので、間隔で起動して時間外は定義の中で skip する。
 
@@ -83,6 +84,14 @@
 - **どちらも単機能にする**: 1 つのルーチンは 1 種類の対象を 1 つの skill に渡す。直す・評価する・conflict を解消する、を 1 本に混ぜない。
 - **この棲み分けを守るのはチームで運用する領域**: 共有のルーチンと skill は、別の人が別の頻度・対象で使うので疎結合に保つ。dotfiles (個人の定期実行) は逆に、対象の選び方・数え方・歯止め・依頼文を `claude-task` のコマンド (collect など) にほぼ全部埋め込んでよい。汎用の skill に分けない。session が生きている場所に `claude-task send` で届けられれば、コマンド単独で回るため。
 - **チームの領域とは印でつなぐ**: 共有のルーチンが人に引き渡した PR (ラベルとコメントの印) を、collect が `collect.rules` の `handoff_label` と check で読む。向こうの手順書や skill には手を入れない。向こうの環境で検証できなかった分を、ローカルの session に 1 度渡す。タスクに紐づかない引き渡しは、ほかの残件と同じくタスクにして引き取る。
+- **溜まるものはページ、その場で動くものは通知**: 1 件ずつの Mac 通知はクリックで担当 session に移るためのもので、溜まった PR の全体は見えない。全体は PR 一覧のページで見る (ルーチンの実行結果と同じページの別タブ)。
+  - LLM に決めさせるのは「見なくてもマージしてよさそうか」と「残る確認はマージ前か後か」だけ。行数やパスの定型では分けない。CI・conflict・評価報告の件数など機械で決まることは script が決める。判断は head と評価報告が変わるまで使い回し、変化の無い回は LLM を動かさない。
+  - マージ候補は「なぜ見なくてよいか」のジャンルごとに分けて出す (動作変更のないリファクタリング、操作を止めない front 改修 など)。1 つにまとめると、1 件ずつ理由を読まないとまとめて merge できないため。ジャンルの定義は `claude-pr-board` の `GENRES` だけに置き、当てはまるものが無い変更は候補にしない。
+  - 規則は、どの repo・機能にも通じる「変更の型」だけにし、git で管理する (`GENRES` と、必ず人が見る `NEVER`)。機能ごとの例外が規則に混ざるので、ページからは条件を足せない。LLM が「見て判断」の PR から型を見つけてルール案をページに出し、人が session で採否を伝え、採用したものを commit する。その PR だけの了承は `claude-pr-board ok` で記録し、規則にはしない。
+  - マージ候補は提案で、merge は人がする。
+  - 評価報告の読み取りは repo ごとに違うので、回収と同じ `collect.rules` の check に寄せる (`report` に、残っている確認と判断の材料を決まった形で返す)。check が無い repo は、PR の事実と差分だけで判断する。
+  - PR の前提は、stacked の土台・blocked-by の issue・タスクの blocked_by から機械で拾い、本文で触れている PR のどれが前提かは LLM が決める (言葉の決め打ちでは、後続や関連と区別できないため)。
+  - 画面の確認は、失敗すると主要な動線が止まる・データが壊れる・見えてはいけないものが見えるものだけをマージ前にする。残りはマージ後に回し、merge されたら「リリース前の確認」に移して忘れないようにする。
 - **落としたものは人が拾える**: 要確認に移した回に Mac へ通知し、残ったまま日をまたいだら 1 日 1 回また通知する (クリックで担当 session)。一覧は `claude-task collect --holds` (理由と日数)。
 
 ## 5. 枠と段。小回りは hadou、解放は bankai
@@ -111,7 +120,7 @@
 
 - ユーザーが手で立てた session は `ls` の「タスク外 session」に導出表示し、`claude-task adopt` で running タスクとして取り込める。
 - 閉じた (done / drop) タスクに紐付く live session は「タスク外」ではなく「完了済みタスクの session」(`ls --json` の `finished`) に分けて出す。タスクは自分で閉じるのが正常なので、session だけが残った状態として扱う。closed の記録に残る parent / priority を `finished` に載せ、GUI は親が未完了の epic ならその子 (✔ 付き)、そうでなければ priority の段に戻す。どちらも分からない (古い記録で priority が無く親も閉じた) ものだけ専用の段に出す。
-- remote (claude.ai/code) session は local registry に現れないため、claude-task では追わない (PR 経由で claude-session-deps が追う)。
+- remote (claude.ai/code) session は local registry に現れないため、claude-task では追わない (PR になれば PR 一覧に出る)。
 
 ## 7. session との紐付け
 
@@ -156,7 +165,7 @@
 - **作業の進め方は brief が skill を指す (既定 `work-to-pr`、repo 専用は `local.json` で対応付け)**: 手順は長いので brief の 1 行に埋めず skill に置く。チーム共有の完走 skill がある repo では、その本文を dotfiles に移植しない (org 固有の名前を書けず、複製は本家の改訂とずれる)。代わりに個人ローカルの `~/.claude/local.json` (git 管理外。テンプレートは `claude/local.json`) の `workRunner.rules` に `{dir, skill}` を並べ、`claude-task brief` がタスクの dir と照合して skill 名を案内文に出す。照合を LLM に任せず script で決めるため md でなく JSON にする。チームの skill と個人の運用の差 (聞き返す場面など) は `notes` の文章で上書きする。一致しない repo は `work-to-pr` (汎用の最小ループ。レビューは `/code-review` に任せ、中身を複製しない) で回す。
 - **完了手順の注入**: 担当 session への注入文は `claude-task brief` が種別ごとに決め、SessionStart hook はそれを出すだけ。種別の知識を hook と skill に分散させない。
 - **自分がするレビューは作業**: 往復はあっても、自分が成果物 (レビュー) を出す点で作業と同じ。区分を増やすと分類で迷う。動作確認・検証は成果物が結論なので分析、環境への適用は Slack 報告で閉じるので作業。
-- **依頼は status `waiting`**: 他者待ちは session が無くても続く状態のため、running とは別の status にする。`waiting_on` (相手・URL) を入れると waiting になる。他者待ちを依頼タスクにしておくと、それを blocked_by に持つタスクの「何待ちか」が一覧に出る (GitHub に書かれた待ちは引き続き claude-session-deps)。
+- **依頼は status `waiting`**: 他者待ちは session が無くても続く状態のため、running とは別の status にする。`waiting_on` (相手・URL) を入れると waiting になる。他者待ちを依頼タスクにしておくと、それを blocked_by に持つタスクの「何待ちか」が一覧に出る (PR の前提は PR 一覧が PR 本文などから拾う)。
 - **epic の session は振り分けと進捗のルート**: epic は成果物を作る session ではなく、ユースケースごとに起動する親 session。`claude-task tree` で子と依存を把握し、子は epic の session から `/hadou parent: <epic> ...` で積み、着手できる子の起動 (`/hadou <n>`) をユーザーに提案する。自分では実装しない。そのため epic の queued は「着手可」ではなく「親 session が未起動」を意味し、一覧では通常タスクの「起動可能」と分けて「親 session 未起動」と出す (子が全部進行中でも epic の session は起動してよい)。done 後の「起動可能になったタスク」にも epic は出さない。
 - **epic は 1 段、子が parent を持つ**: 子一覧を epic 側に保存すると parent と二重管理になるため、子の parent だけを保存し、子一覧・進捗は導出する。入れ子は持たない (tree と Slack 段落が 1 対 1 で単純)。epic 内の順序 (B の後に C) は既存の blocked_by で表し、`claude-task tree` が epic 内の最初の待ち先の下に字下げして見せる。
 - **summary は epic に統合**: 機能ごとの段落 (summary) と epic は同じ「ユースケースのまとまり」を表すため、epic の子は epic 単位で Slack 段落を作る。summary は epic の見出しと、epic に属さないタスクの段落にだけ使う。既存の summary のまとまりは epic 化を提案する (自動移行はしない)。
@@ -208,8 +217,3 @@
 - 行のクリックは `claude-task focus <T-n | session_id>` を呼び、返った JSON で分岐する。tmux は pane の選択と client の切り替えまで CLI が行い、GUI は client を持つ端末アプリの前面化 (Terminal.app なら該当 tab) だけ、T3 Code は `web_link` を開くだけ。session の無いタスクは ▶ (`launchable` の行) で `claude-task launch` (単独の指示は `spawn`) を呼び、返った JSON が tmux なら `focus --tmux <target>`、T3 なら `web_link` を開く。backend は `CLAUDE_TASK_BACKENDS` の順で、失敗時は CLI の stderr をメッセージに出す。
 - **GUI に残る処理は、描画と端末アプリの前面化と URL を開くことだけ**。移動先の有無・backend の判定は行の `locator` (移動できなければ null)、起動できるかは `launchable` を使い、GUI は registry も tmux も transcript も直接読まない。`launchable` は「移動先が無い」うえに「紐付いた session が生きていない」ことも条件にする (生きているのに移動先が無いタスクを起動すると、動いている session を置き去りにして二重起動するため)。その行は GUI がボタンを無効にし、ツールチップで理由を出す。T3 Code の session も移動できる行として出す (アイコンが tmux の terminal と区別される)。
 - `ls --board-json` の形を変えたら `main.swift` の Decodable と `ls --board` (`board_md`) も合わせる。
-
-## 13. 未実装
-
-- claude-session-deps の graph にタスク層を足す。PR が merge されたらタスクを done 候補として表示する。
-- `.deps` の pr/remote 宣言をタスクの `blocked_by` に吸収する。
