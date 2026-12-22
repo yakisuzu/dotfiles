@@ -111,6 +111,7 @@
 //                                    枠に数えるのは、session を起動してから PR が ready になるまでの作業タスク
 //                                    (PR なし・draft・PR を読めない = 枠の中。全 PR が draft でなければ枠を出る)。session の生死は問わない。
 //                                    日付ゲート中 (開始待ち / 保留中) のタスクは枠に数えない。
+//                                    優先度 1 (復旧) は枠に数えず、起動可能なものを件数の制限なしですべて起動する。
 //                                    候補は起動可能な作業だけ (分析・依頼・epic は自動起動しない。親 epic が開始待ちの子も外す)。
 //                                    並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順
 //                                    --launch で候補が枠の空きに足りなければ、入口 (intake) から足りない数だけ積んで起動する (補充)
@@ -129,7 +130,7 @@
 //                                    handle は --ack まで残り、30 分以上 ack が無ければ渡し直す。調整役を動かす project は local.json の lanes.project
 //   claude-task repair <title> -- <症状・証拠・再現手順>
 //                                    仕組み (claude-task・定期実行・skill) の不具合を、自己修正の復旧タスク (優先度 1) として積む。見張りの調整役が使う。
-//                                    枠とは別の復旧レーンで 1 件ずつ起動する (枠が詰まる不具合でも始められる。限定解除の範囲にも左右されない)。
+//                                    優先度 1 なので枠に関係なくすぐ起動する (枠が詰まる不具合でも始められる)。限定解除の範囲にも左右されない。
 //                                    同じ title の復旧が残っていれば積まない。24 時間に 3 件まで (超えたら終了コード 1。直しきれていないので人に知らせる)
 //   claude-task intake [--add] [--json] [--refill N] [--dirs D1,D2]   入口 (local.json の intake.sources) を見て、着手できる issue をタスクに積む。--add なしは見るだけ
 //   claude-task collect --instructions <方針> [--stalled-instructions <方針> [--away-instructions <方針>]] [--json] | --dry-run [--json] | --holds [--json] | --release <owner/repo#N | T-n>
@@ -1183,7 +1184,7 @@ async function cmdWorktreeName(id, slug) {
 // 自己修正 (repair) の進め方。仕組みは動かしたまま直すので、壊れた版を一瞬でも置かないことと、確かめてから出すことを守らせる
 const SELF_ROOT = path.dirname(path.dirname(SCRIPT));
 const repairPrompt = id => `[${id}] タスク管理の仕組み (この repo の claude-task・t3/workflows・skill) の不具合を直す復旧タスクです。確認は挟まず最後まで進めてください。この repo は worktree も PR も使わず、main で直接直します (/work-to-pr は使わない)。
-1. git status を見る。自分が入れていない未コミット変更があれば、それには触れず、同じ箇所を直す必要があれば人に知らせて止まる
+1. git status を見る。別の復旧タスクが同時にこの repo を直していることがある。自分が入れていない未コミット変更には触れず、同じファイルなら commit されるのを待つ (15 分たっても残っていれば人に知らせて止まる)。本体に反映する直前に最新を読み直し、差分だけを当てる (古いコピーで全体を上書きしない)
 2. 症状を再現し、原因を確かめてから直す。症状だけを隠さない。直すのはこの不具合だけ。設計は claude/docs/task-system-design.md に従う
 3. 動いている仕組みを壊さない: 直した版はまず scratchpad のコピーで作り、構文チェック (node --check) と、CLAUDE_CONFIG_DIR を隔離したコピーに向けた実行で確かめてから、本体に反映する。workflow は反映後に次の回が成功することまで見る (t3 workflow list)
 4. agents/docs/dotfiles-privacy.md の確認を通し、自分の変更だけを commit して push する (force push はしない)
@@ -1747,7 +1748,9 @@ function heldIds() {
 }
 async function dispatchPlan(slots, mode) {
   const e = await enriched({ repos: 'none' });
-  const inScope = t => !mode?.dirs?.length || mode.dirs.some(d => t.dir.includes(d));
+  // 優先度 1 (復旧) は枠に数えず、件数の制限なしで起動する (urgent)。自己修正 (repair) は限定解除の範囲と除外にも左右されない
+  const isUrgent = t => t.priority === 1;
+  const inScope = t => t.repair === true || !mode?.dirs?.length || mode.dirs.some(d => t.dir.includes(d));
   const skip = new Set(mode?.skip ?? []);
   const open = e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped');
   const byId = new Map(open.map(t => [t.id, t]));
@@ -1756,7 +1759,7 @@ async function dispatchPlan(slots, mode) {
   const stg = t => t.stage === '' ? 'impl' : t.stage;
 
   // 日付ゲート中 (開始待ち / 保留中) は意図して止めているので枠に数えない (保留期限が到来したものは数える)
-  const started = open.filter(t => t.type === 'work' && t.repair !== true && t.status === 'running' && t.gate !== 'start' && t.gate !== 'hold' && inScope(t));
+  const started = open.filter(t => t.type === 'work' && t.status === 'running' && t.gate !== 'start' && t.gate !== 'hold' && inScope(t));
   const needGh = started.some(t => (t.prs ?? []).length > 0);
   if (needGh && !commandV('gh')) die('dispatch: gh が必要です');
   const inSlot = (await Promise.all(started.map(async t => {
@@ -1770,27 +1773,26 @@ async function dispatchPlan(slots, mode) {
   const sortKey = t => [t.priority, tnum(t)];
   inSlot.sort((a, b) => cmp(sortKey(a), sortKey(b)));
   const holds = mode ? heldIds() : new Set();
-  const occupying = [], released = [];
+  const occupying = [], released = [], urgent = [];
   for (const o of inSlot) {
     const wait = mode ? humanWait(byId.get(o.id), holds) : '';
-    if (wait) released.push({ ...o, wait }); else occupying.push(o);
+    if (wait) released.push({ ...o, wait }); else (isUrgent(o) ? urgent : occupying).push(o);
   }
 
   const dependents = id => open.filter(x => (x.blocking ?? []).includes(id)).length;
   const parentGated = t => t.parent !== '' && byId.get(t.parent)?.gate === 'start';
   const candidates = sortBy(
-    open.filter(t => t.type === 'work' && t.repair !== true && t.status === 'queued' && t.blocking.length === 0 && t.gate === '' && !parentGated(t) && inScope(t) && !skip.has(t.id)),
+    open.filter(t => t.type === 'work' && t.status === 'queued' && t.blocking.length === 0 && t.gate === '' && !parentGated(t) && inScope(t) && (t.repair === true || !skip.has(t.id))),
     t => [t.priority, -dependents(t.id), tnum(t)]);
   const free = Math.max(0, slots - occupying.length);
-  // 復旧レーン (自己修正): 枠とは別に 1 件ずつ。枠や範囲の不具合を直すタスクが、その不具合で始まらないことを避ける
-  const repairs = sortBy(open.filter(t => t.repair === true), tnum), repairing = repairs.filter(t => t.status === 'running');
+  const pick = t => ({ ...brief(t), dependents: dependents(t.id) });
+  const normal = candidates.filter(t => !isUrgent(t));
   return {
-    repairing: repairing.map(t => ({ ...brief(t), live: t.live })),
-    repair_picks: repairing.length ? [] : repairs.filter(t => t.status === 'queued' && t.gate === '').slice(0, 1).map(brief),
+    urgent, urgent_picks: candidates.filter(isUrgent).map(pick),
     slots, used: occupying.length, free, mode: mode ?? null,
     occupying, released,
-    picks: candidates.slice(0, free).map(t => ({ ...brief(t), dependents: dependents(t.id) })),
-    waiting: candidates.length - Math.min(free, candidates.length),
+    picks: normal.slice(0, free).map(pick),
+    waiting: normal.length - Math.min(free, normal.length),
   };
 }
 
@@ -1856,7 +1858,7 @@ async function cmdDispatch(args) {
       if (r.code !== 0) return { id: p.id, error: chomp(r.stderr) || chomp(r.stdout) };
       try { return JSON.parse(r.stdout); } catch { return { id: p.id, error: `launch の出力を読めません: ${chomp(r.stdout)}` }; }
     };
-    plan.repair_launched = plan.repair_picks.map(launchOne);
+    plan.urgent_launched = plan.urgent_picks.map(launchOne);
     plan.launched = plan.picks.map(launchOne);
   }
   if (json) { out(toJSON(plan)); return; }
@@ -1867,10 +1869,13 @@ async function cmdDispatch(args) {
     L.push('', '■ 枠の中 (PR が ready になるまで)');
     for (const t of plan.occupying) L.push(`${line(t)}  — ${t.reason} · 段 ${t.stage}${t.live ? ` · session ${t.live}` : ''}`);
   }
-  for (const t of plan.repairing) L.push('', `■ 復旧レーン (自己修正)`, `${line(t)}  — ${t.live ? `session ${t.live}` : '起動中'}`);
-  for (const t of plan.repair_picks) {
-    const res = launch ? plan.repair_launched.find(x => x.id === t.id) : null;
-    L.push('', `■ 復旧レーン (自己修正)`, `${line(t)}  — ${res ? (res.error ? `失敗: ${res.error}` : '起動した') : '起動する'}`);
+  if (plan.urgent.length || plan.urgent_picks.length) {
+    L.push('', '■ 復旧 (優先度 1。枠に数えず、すべて起動する)');
+    for (const t of plan.urgent) L.push(`${line(t)}  — ${t.reason} · 段 ${t.stage}${t.live ? ` · session ${t.live}` : ''}`);
+    for (const t of plan.urgent_picks) {
+      const res = launch ? plan.urgent_launched.find(x => x.id === t.id) : null;
+      L.push(`${line(t)}  — ${res ? (res.error ? `失敗: ${res.error}` : '起動した') : '起動する'}`);
+    }
   }
   if (plan.released.length) {
     L.push('', '■ 確認待ち (枠から外した。答えれば続きが進む)');
@@ -1913,7 +1918,7 @@ async function laneEvents(w, mode) {
   const nowe = epochNow(), seen = {}, lanes = {}, handle = [], notices = [], holds = heldIds();
   // 同じ印は 1 回だけ拾う。印が消えたら忘れる
   const once = (sig, msg) => { seen[sig] = w.seen[sig] ?? nowe; if (!w.seen[sig]) handle.push(msg); };
-  for (const t of p.occupying) {
+  for (const t of [...p.urgent, ...p.occupying]) {
     lanes[t.id] = t.title;
     if (t.live === 'busy') continue;
     const task = readTask(t.id);
@@ -1927,12 +1932,6 @@ async function laneEvents(w, mode) {
     else if (t.live === 'exited' && !exitedWatching({ ...task, live: t.live })) once(`exited ${t.id}`, `session が終了した: ${where}`);
     // 続く間は間隔を倍にして拾い直す
     else if (away >= base) once(`idle ${t.id} ${Math.floor(Math.log2(away / base))}`, `${away} 分動いていない: ${where}`);
-  }
-  for (const t of p.repairing) {
-    if (t.live === 'busy') continue;
-    const info = {}, away = Math.floor(sessionAwaySec(readTask(t.id), nowe, info) / 60);
-    if (info.error) once(`error ${t.id} ${info.error}`, `API エラーで止まった: 復旧 ${t.id} ${t.title} · ${info.error}`);
-    else if (away >= LANES_IDLE_MIN) once(`idle ${t.id} ${Math.floor(Math.log2(away / LANES_IDLE_MIN))}`, `${away} 分動いていない: 復旧 ${t.id} ${t.title}`);
   }
   for (const [id, title] of Object.entries(w.lanes)) {
     if (id in lanes || p.released.some(t => t.id === id) || !isFile(taskFile(id))) continue;
@@ -1988,7 +1987,7 @@ function cmdRepair(args) {
   const id = cmdAdd(['--type', 'work', '--dir', SELF_ROOT, '--priority', '1', '--customer', '全体', '--body', body, '--', title], { quiet: true });
   updateTask(id, t => { t.repair = true; });
   writeJsonAtomic(file, [...past, { at: nowe, id, title }]);
-  out(`${id} ${title} (復旧レーンで次の解放が起動する)`);
+  out(`${id} ${title} (枠に関係なく次の解放が起動する)`);
 }
 
 // ---------------------------------------------------------------------------
