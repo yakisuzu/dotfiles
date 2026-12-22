@@ -19,7 +19,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 今の状態は \`claude-task lanes\`、タスクは \`claude-task show T-<n>\` で見ます。項目ごとに、担当 session の記録 (~/.claude/projects/*/<session_id>.jsonl の末尾)・PR・CI を読んで原因を確かめます。
 - 動いていない: 続いている処理 (compile・CI・レビュー) を待っているだけなら何もしない。終わっているか止まっているなら、次にやることを具体的に書いて \`claude-task send T-<n> -- <文面>\` で頼む
 - API エラー: 利用上限なら、解除時刻を過ぎていれば続きを頼む。まだなら何もしない
-- session が終了: T3 の session は待っている間に終了し、CI などの待ちが失われる。待っていたものの結果を調べ、\`claude-task send\` で伝えて続きを頼む (thread が続きを起こす)。send が「届け先がない」と返したときだけ \`claude-task launch T-<n>\`
+- session が終了: T3 の PR の見張りが残っている thread は、CI などが動けば自分で起きるので、ここには出ない。出るのは待ちが残っていないもの (session の中で待っていた background の処理は、終了と一緒に失われる)。待っていたものの結果を調べ、\`claude-task send\` で伝えて続きを頼む (thread が続きを起こす)。send が「届け先がない」と返したときだけ \`claude-task launch T-<n>\`
 - 枠が空いたまま: \`claude-task dispatch\` と \`claude-task intake\` の出力で原因を見る。起動できるなら \`claude-task dispatch --launch\`
 - 定期実行が止まった: \`t3 workflow show <run>\` で原因を見る。次の回が正常に動いているか、一時的な失敗なら何もしない (副作用のある step を二重に実行しうるので、安易に resume しない)
 - 同じタスクの log に、同じ内容の依頼 (send) が 3 回以上あって進んでいない: もう頼まず、人に知らせる
@@ -35,7 +35,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 
 export const lanes = T3.workflow(
   "確かめる-見張り",
-  { version: 3, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
+  { version: 4, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
     // 点検そのものが動かないと自己修正も始まらないので、ここだけは claude-task を使わずに人へ知らせる

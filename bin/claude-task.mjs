@@ -1921,10 +1921,10 @@ async function laneEvents(w, mode) {
     if (humanWait({ ...task, live: t.live }, holds)) continue;
     const info = {}, away = Math.floor(sessionAwaySec(task, nowe, info) / 60);
     const where = `${t.id} ${t.title} — ${t.reason}${t.prs.length ? ` ${t.prs.map(x => x.ref).join(' ')}` : ''} · 段 ${t.stage}`;
-    // CI 待ちの session は idle になる。長引いたときだけ拾う
+    // CI 待ちの session は idle になる (T3 では終了し、PR の見張りだけが残ることもある)。長引いたときだけ拾う
     const base = t.prs.some(x => x.ci === 'pending') ? LANES_IDLE_CI_MIN : LANES_IDLE_MIN;
     if (info.error) once(`error ${t.id} ${info.error}`, `API エラーで止まった: ${where} · ${info.error}`);
-    else if (t.live === 'exited') once(`exited ${t.id}`, `session が終了した: ${where}`);
+    else if (t.live === 'exited' && !exitedWatching({ ...task, live: t.live })) once(`exited ${t.id}`, `session が終了した: ${where}`);
     // 続く間は間隔を倍にして拾い直す
     else if (away >= base) once(`idle ${t.id} ${Math.floor(Math.log2(away / base))}`, `${away} 分動いていない: ${where}`);
   }
@@ -2122,8 +2122,15 @@ function threadState(bin, tid) {
   if (r.code !== 0) return { error: chomp(r.stderr) || chomp(r.stdout) || `exit ${r.code}` };
   try {
     const th = JSON.parse(r.stdout).thread ?? {};
-    return { status: alt(th.status, ''), running: !isNull(th.activeRunId ?? null), pending: Number(th.pendingRequestCount ?? 0), archived: th.archived === true, settled: th.settled === true };
+    return { status: alt(th.status, ''), running: !isNull(th.activeRunId ?? null), pending: Number(th.pendingRequestCount ?? 0), archived: th.archived === true, settled: th.settled === true,
+      watching: th.status === 'waiting' && th.archived !== true && (th.pullRequests ?? []).some(p => p?.watching === true && p.state === 'open') };
   } catch (e) { return { error: `t3 thread show の出力を読めません: ${e.message}` }; }
+}
+// 終了した session の待ちが T3 側に残っているか。PR の見張りは T3 が持つので、session のプロセスが終了しても、CI などが動けば thread が起きる。
+// session のプロセスの中の待ち (background の処理) は終了と一緒に失われるので数えない。thread を読めないときは残っていないとみなす
+function exitedWatching(t) {
+  const tid = alt(t.t3_thread_id, ''), bin = t.live === 'exited' && tid !== '' ? t3Bin() : '';
+  return bin !== '' && threadState(bin, tid).watching === true;
 }
 function deliver(id, msg, { spawnDir = '', spawnBackend = '', aliveOnly = false, dry = false } = {}) {
   const t = readTask(id);
@@ -2235,7 +2242,7 @@ const COLLECT_RETRY_SEC = 2 * 3600;
 // idle でも、直近に発言がある session は待っているだけ (background の compile や CI など) のことがあるので、これだけ静かになるまで頼まない
 const COLLECT_SETTLE_SEC = 1800;
 const COLLECT_SETTLING = '担当 session が直近 30 分に動いている (結果待ちかもしれない)';
-const settling = (t, nowe) => t.live === 'idle' && sessionAwaySec(t, nowe) < COLLECT_SETTLE_SEC;
+const settling = (t, nowe) => ['idle', 'exited'].includes(t.live) && sessionAwaySec(t, nowe) < COLLECT_SETTLE_SEC && (t.live === 'idle' || exitedWatching(t));
 const COLLECT_TOTAL_MAX = 10;
 // タスクの無い draft: 触られていない時間がこれ以上なら、基準を満たすものは ready に、足りないものはタスクにして引き取る
 const COLLECT_PROMOTE_QUIET_SEC = 3600;

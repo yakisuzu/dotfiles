@@ -52,6 +52,7 @@
   - **タスクの無い自分の PR も対象にする** (`collect.rules` に一致する repo だけ)。基準を満たした draft は ready にし、1 日触られていない「足りない draft」と「残件のある ready の PR」は、タスクにして session を起動する (1 件ずつ)。clone の場所は `collect.root` から引く。
   - **ready の PR にも draft と同じ基準を当てる**: ready にしたあとで conflict や評価報告の指摘が出ても、CI と thread だけを見ていると拾えないため。直すときは ready のままにする (draft に戻すとレビュー中の人に影響する)。
   - **直近 30 分に動いた idle の session には頼まない**: background の compile や CI の結果待ちでも idle に見えるため。止まったとみなすのは、30 分発言が無いとき。
+  - **session が終了していても、T3 の PR の見張りが残っていれば idle と同じに扱う** (見張りと回収の両方)。T3 は待っている間に session のプロセスを終了するが、PR の見張りは T3 が持っていて、CI などが動けば thread を起こす。終了だけで止まったとみなすと、正常に待っている作業に重ねて頼む。session の中の待ち (background の処理) は終了と一緒に失われるので、数えない。thread を読めないときは止まったとみなす。
   - **他人の PR には触らない**: タスクに他人の PR を紐づけていても、merge 済みの片付けだけ行う。
   - **触らなかった PR は「様子見」に理由つきで出す**: 黙って飛ばすと、判定の誤りに気づけない (終わった CI の status だけが実行中のまま残り、draft が対象から外れ続けたことがある)。
   - 要確認は、残件か commit が変わると自動で外れる。人が外すときは `claude-task collect --release`。
