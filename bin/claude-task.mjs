@@ -107,7 +107,7 @@
 //                                    チーム固有のテスト報告・テスト結果など運用依存の判断は載せず、last_comments を読んだ側が判断する。
 //                                    --close は、PR がすべて merge 済みのタスクを done にして branch / worktree を片付ける (未 merge の close は報告のみ)
 //   claude-task dispatch [--slots N] [--launch] [--json]
-//                                    枠 (既定 2) まで作業タスクを起動する。既定は起動せず、枠の中のタスクと起動する候補を出すだけ (--launch で起動)。
+//                                    枠 (既定 3) まで作業タスクを起動する。既定は起動せず、枠の中のタスクと起動する候補を出すだけ (--launch で起動)。
 //                                    枠に数えるのは、session を起動してから PR が ready になるまでの作業タスク
 //                                    (PR なし・draft・PR を読めない = 枠の中。全 PR が draft でなければ枠を出る)。session の生死は問わない。
 //                                    日付ゲート中 (開始待ち / 保留中) のタスクは枠に数えない。
@@ -118,7 +118,8 @@
 //                                    限定解除。有効な間、dispatch (定期実行も含む) は人の確認待ちの作業を枠に数えず、次の作業を起動する。
 //                                    確認待ち = 聞き返し中 / 「回収: 人に残した」で止まっている / repo ごとの点検が人の確認に回したもの (session が動いている間は枠に数える)。
 //                                    頼んでも進まないだけのもの (利用上限で落ちたなど) は確認待ちにせず、枠に残す (止まった作業の代わりを起動し続けないため)。
-//                                    有効な間は、定期実行の解放と回収が夜間・休日も動く。
+//                                    有効な間は、定期実行の解放と回収が夜間・休日も動く。担当 session には確認を挟まない自走の指示を渡し (brief と回収の依頼文)、
+//                                    要確認の通知は止める (通常に戻った最初の回収でまとめて知らせる)。
 //                                    --dirs は枠・候補・補充をタスクの dir の部分一致で絞る。--skip は候補から外すタスク。--slots は枠の数。
 //                                    --until の既定は 24 時間後。過ぎれば自動で通常に戻る。引数なしで現在の状態を表示
 //   claude-task intake [--add] [--json] [--refill N] [--dirs D1,D2]   入口 (local.json の intake.sources) を見て、着手できる issue をタスクに積む。--add なしは見るだけ
@@ -1584,7 +1585,13 @@ function cmdFocus(args) {
 // 作業タスクの完走に使う skill を、個人ローカルの設定 (LOCAL_CONFIG の workRunner) から引く。
 // rules は上から順に、タスクの dir が rule.dir を含む最初の 1 件を採用する (Plan Group の mapping と同じ照合)。
 // org 固有の skill 名を dotfiles に書かず、照合も LLM に任せないために script で決める。設定が無い・壊れている・一致しないときは既定の /work-to-pr
-function workRunnerBrief(id) {
+// 限定解除中の自走の指示。確認を待たずに決めて進めさせ、取り消せない操作だけを人に残させる (PR の merge が人の確認の場として残る)
+function selfDriveBrief(id) {
+  if (!releasedTask(limitRelease(), readTask(id))) return '';
+  return `【限定解除中: 自走】確認や質問で止まらず、自分で決めて進める (他の指示の「聞き返す」「止まって人に残す」より優先)。仕様・設計・interface で方針が割れたら、保守的で後から変えやすい案を選び、選んだ理由と代替案を PR 本文に書く。決めずに人へ残すのは次だけ: 本番への操作、共有データの削除など元に戻せない操作、社外への公開・送信、認証や権限が無く進められないとき。そのときも質問はせず、\`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して終える。merge と force push はしない。`;
+}
+function workRunnerBrief(id) { return runnerBrief(id) + selfDriveBrief(id); }
+function runnerBrief(id) {
   const fallback = '進め方の既定は /work-to-pr (検証 → セルフレビュー → PR 作成 → PR コメント解決 → CI 確認をループで回し、直せるものは直し切って報告する。確認は挟まず、合意が要る場面だけ聞き返す)。';
   let wr;
   try { wr = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).workRunner; } catch { return fallback; }
@@ -1688,13 +1695,14 @@ async function cmdPrs(args) {
 // 親 epic が開始待ちの子は候補から外す (日付ゲートは親から引き継がれないため、ここで止める)。
 // 並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順。優先度は順だけを決める
 // 限定解除 (limit-release) が有効な間は、人の確認待ちの作業を枠から外し、dir で絞った範囲だけを数える・起動する (期限が来れば通常に戻る)
-const DISPATCH_SLOTS = 2;
+const DISPATCH_SLOTS = 3;
 const limitReleaseFile = () => `${TASKS_DIR}/limit-release.json`;
 function limitRelease() {
   let m;
   try { m = readJson(limitReleaseFile()); } catch { return null; }
   return m && m.until > epochNow() ? m : null;
 }
+const releasedTask = (m, t) => !!m && t.type === 'work' && (!m.dirs.length || m.dirs.some(d => ts(t.dir).includes(d))) && !m.skip.includes(t.id);
 // 頼んでも進まないだけの要確認 (人の答えを待っているとは限らない。利用上限で落ちた session もここに来る)
 const HOLD_STUCK = /回依頼しても|変化なし|^session 終了/;
 // 人の確認待ちの理由 ('' なら確認待ちではない)。session が動いている間は、答えをもらって進んでいるとみなす
@@ -2266,6 +2274,7 @@ function collectMessage(id, f, residuals, rule, instructions) {
     `回収 (claude-task collect) からの依頼です。PR ${f.url} に未対応の残件があります: ${lines.join(' / ')}。`,
     how + (rule?.notes ? ` ${rule.notes.replace(/[。.\s]*$/, '')}。` : ''),
     instructions.trim(),
+    ...[selfDriveBrief(id)].filter(Boolean),
     `終わったら \`claude-task log ${id} "回収: 解消"\` か \`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回だけ実行してください。`,
   ].join('\n');
 }
@@ -2541,7 +2550,7 @@ async function cmdCollect(args) {
       const noThread = t.t3_thread_id === '' || th?.archived === true;
       const gone = !t.session_alive && (noThread || th?.settled === true);
       if (st.hold && st.hold !== COLLECT_NO_REPO && gone) { st.hold = ''; st.sent = 0; st.tries = 0; }
-      const brief = { id: t.id, title: t.title, ref: drafts[0]?.ref ?? 'PR なし', url: drafts[0]?.url ?? '', residuals: [`枠の中で止まっている (${where}、段 ${stage}、${away} 日動いていない)`], sent: st.sent,
+      const brief = { key, id: t.id, title: t.title, ref: drafts[0]?.ref ?? 'PR なし', url: drafts[0]?.url ?? '', residuals: [`枠の中で止まっている (${where}、段 ${stage}、${away} 日動いていない)`], sent: st.sent,
         human: alt((t.log ?? []).filter(l => typeof l?.msg === 'string' && l.msg.startsWith(COLLECT_HUMAN)).at(-1)?.msg, '').replace(COLLECT_HUMAN, '').replace(/^[:：\s]+/, '') };
       const toHold = reason => { st.hold = reason; st.held_at = nowe; st.sig = sig; R.held.push({ ...brief, reason, held_at: nowe }); };
       if (st.hold) { R.holding.push({ ...brief, key, reason: st.hold, held_at: st.held_at ?? nowe, days: Math.floor((nowe - (st.held_at ?? nowe)) / 86400) }); state[key] = st; continue; }
@@ -2582,10 +2591,19 @@ async function cmdCollect(args) {
     }
   } else for (const k of Object.keys(state)) if (k.startsWith('stalled:')) seen.add(k);
   // 要確認のまま日をまたいだものは、1 日 1 回思い出させる (知らせ方は呼び出し側が決める)
+  // 限定解除中の範囲のものは知らせずに印 (muted) を残し、通常に戻った最初の回にまとめて知らせる
+  const mode = limitRelease(), byTask = new Map(e.tasks.map(t => [t.id, t]));
+  const quiet = x => byTask.has(x.id) && releasedTask(mode, byTask.get(x.id));
+  R.muted = R.held.filter(quiet);
+  R.held = R.held.filter(x => !quiet(x));
+  for (const x of R.muted) if (state[x.key ?? x.ref]) state[x.key ?? x.ref].muted = true;
+  for (const x of R.held) if (state[x.key ?? x.ref]) delete state[x.key ?? x.ref].muted;
   const dayOf = sec => new Date(sec * 1000).toDateString();
   for (const x of R.holding) {
     const st = state[x.key];
-    if (!st || dayOf(st.reminded_at ?? x.held_at) === dayOf(nowe)) continue;
+    if (!st || quiet(x)) continue;
+    if (!st.muted && dayOf(st.reminded_at ?? x.held_at) === dayOf(nowe)) continue;
+    delete st.muted;
     st.reminded_at = nowe;
     R.remind.push(x);
   }
@@ -2598,7 +2616,7 @@ async function cmdCollect(args) {
   if (errSig) state._errors = { sig: errSig }; else delete state._errors;
   if (!dry) writeJsonAtomic(collectStateFile(), state);
   const d = new Date();
-  const parts = [['merge 済み', R.merged], ['ready にした', R.promoted], ['引き取った', R.adopted], ['解消', R.resolved], ['依頼', R.sent], ['要確認へ', R.held], ['見送り', R.skipped], ['様子見', R.waiting], ['エラー', R.errors], ['未 merge で close', R.closed_unmerged]]
+  const parts = [['merge 済み', R.merged], ['ready にした', R.promoted], ['引き取った', R.adopted], ['解消', R.resolved], ['依頼', R.sent], ['要確認へ', R.held], ['要確認へ (通知なし)', R.muted], ['見送り', R.skipped], ['様子見', R.waiting], ['エラー', R.errors], ['未 merge で close', R.closed_unmerged]]
     .filter(([, v]) => v.length).map(([k, v]) => `${k} ${v.length} 件`);
   const rest = [...(R.holding.length ? [`要確認 ${R.holding.length} 件は据え置き`] : []), ...(R.gated.length ? [`保留中 ${R.gated.length} 件`] : [])];
   const L = [`[${p2(d.getMonth() + 1)}/${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}]${dry ? ' (dry-run)' : ''} ${parts.length ? parts.join('、') : '対象なし'}${rest.length ? ` (${rest.join('、')})` : ''}`];
@@ -2611,6 +2629,7 @@ async function cmdCollect(args) {
   const section = (name, rows, note) => { if (rows.length) { L.push('', `■ ${name}`); for (const x of rows) item(x, note(x)); } };
   section('エラー (点検・依頼ができなかった)', R.errors, x => x.error);
   section('要確認へ移した (人が見る)', R.held, x => x.reason);
+  section('要確認へ移した (限定解除中なので、通常に戻るまで知らせない)', R.muted, x => x.reason);
   section('ready にした (基準を満たした draft)', R.promoted, () => '');
   section('引き取った (タスクの無い PR)', R.adopted, () => '');
   section('依頼した', R.sent, x => `${x.via}、${x.count} 回目`);
