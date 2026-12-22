@@ -51,7 +51,8 @@
 //   claude-task tree [<epic>]        epic の子を依存順の木で表示 (省略時は未完了の全 epic)
 //   claude-task show <id>            タスクの JSON を表示 (閉じたタスクは closed/ の最小限の記録)。t3_thread_id は T3 Code の thread id (ls --json は t3_link も出す)
 //   claude-task set <id> key=value.. 変更可能キー: title type parent dir priority customer summary body blocked_by prs result
-//                                    waiting_on start_on hold_until plan_topic t3_thread_id status
+//                                    waiting_on start_on hold_until plan_topic t3_thread_id status model
+//                                    (model は起動モデルの alias (opus / sonnet など)。空なら種別ごとの既定)
 //                                    (body は起動時の最初のプロンプト。変更すると log に記録する)
 //                                    (blocked_by/prs はカンマ区切り。inbox に dir を入れると queued になる。waiting_on を入れると waiting になる)
 //                                    (start_on / hold_until は YYYY-MM-DD。空にすると外れる。変更は log に残す)
@@ -112,20 +113,28 @@
 //                                    日付ゲート中 (開始待ち / 保留中) のタスクは枠に数えない。
 //                                    候補は起動可能な作業だけ (分析・依頼・epic は自動起動しない。親 epic が開始待ちの子も外す)。
 //                                    並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順
-//   claude-task intake [--add] [--json]   入口 (local.json の intake.sources) を見て、着手できる issue をタスクに積む。--add なしは見るだけ
+//                                    --launch で候補が枠の空きに足りなければ、入口 (intake) から足りない数だけ積んで起動する (補充)
+//   claude-task limit-release [on [--dirs D1,D2] [--skip T-1,T-2] [--slots N] [--until YYYY-MM-DDTHH:MM] | off]
+//                                    限定解除。有効な間、dispatch (定期実行も含む) は人の確認待ちの作業を枠に数えず、次の作業を起動する。
+//                                    確認待ち = 聞き返し中 / 「回収: 人に残した」で止まっている / repo ごとの点検が人の確認に回したもの (session が動いている間は枠に数える)。
+//                                    頼んでも進まないだけのもの (利用上限で落ちたなど) は確認待ちにせず、枠に残す (止まった作業の代わりを起動し続けないため)。
+//                                    有効な間は、定期実行の解放と回収が夜間・休日も動く。
+//                                    --dirs は枠・候補・補充をタスクの dir の部分一致で絞る。--skip は候補から外すタスク。--slots は枠の数。
+//                                    --until の既定は 24 時間後。過ぎれば自動で通常に戻る。引数なしで現在の状態を表示
+//   claude-task intake [--add] [--json] [--refill N] [--dirs D1,D2]   入口 (local.json の intake.sources) を見て、着手できる issue をタスクに積む。--add なしは見るだけ
 //   claude-task collect --instructions <方針> [--stalled-instructions <方針> [--away-instructions <方針>]] [--json] | --dry-run [--json] | --holds [--json] | --release <owner/repo#N | T-n>
 //                                    PR の片付けと残件の差し戻し (回収)。PR がすべて merge 済みのタスクを done にし (生きている idle の session に完了を伝える)、
-//                                    ready (draft でない) の open な PR ごとに残件 (CI の fail、未 resolve の review thread。最後が PR 作者の返信の thread は数えない) を数えて
+//                                    ready (draft でない) の open な PR ごとに残件 (CI の fail、未 resolve の review thread。最後が PR 作者の返信の thread は数えない。ただし bot の thread は resolve まで数える)、conflict、check の gaps (評価報告の件数など。報告が無いだけなら数えない)) を数えて
 //                                    担当 session に send と同じ届け方で依頼する。開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まない。待ち先 (blocked_by) が未完了のタスクは片付けだけで残件を数えない。session も thread も無ければ head branch の worktree が残る repo で起動する (1 回 1 件)。
 //                                    --stalled-instructions を渡すと、枠の中 (起動済みで PR が ready になる前) で止まっている作業も拾う: idle の session に続きを頼み (1 回 2 件まで)、
 //                                    終了済みはタスクの dir で起動し直す。2 日以上動いていなければ --away-instructions の文面を先頭に足す。
 //                                    draft が基準 (CI 成功・conflict なし・未 resolve の thread 0・check の gaps が空) を満たせば gh pr ready にする。
-//                                    タスクの無い自分の draft も見て、基準を満たせば ready に、1 日触られず足りないものがあればタスクにして起動する (1 件ずつ)。
+//                                    タスクの無い自分の PR も見て、基準を満たした draft は ready に、1 日触られず足りない draft と残件のある ready の PR はタスクにして起動する (1 件ずつ)。他人の PR には触らない。
 //                                    担当 session が聞き返し中の PR・作業は、見送らずに要確認にする (session が動き出せば外れる)。
 //                                    歯止め: 同じ残件 (head と種類・件数) に再送しない / 1 PR 3 回まで / 依頼後に log「回収: 人に残した」・1 日変化なし・
 //                                    check の hold は要確認 (残件か head が変わるまで触らない。移したときだけ Mac 通知)。状態は ~/.claude/plans/.tasks/collect-state.json。
 //                                    ~/.claude/local.json の collect.rules ([{dir, check, resolver, notes}]、dir 部分一致の最初の 1 件) で repo 固有の判定を注入する:
-//                                    check は stdin の PR の事実 (JSON) から {"residuals":[{kind,count,summary}],"hold":""} を返すコマンド、resolver は依頼で使わせる skill。
+//                                    check は stdin の PR の事実 (JSON) から {"residuals":[{kind,count,summary}],"hold":"","gaps":[],"reported":true} を返すコマンド、resolver は依頼で使わせる skill。
 //                                    --instructions は依頼に入れる対応の方針 (どこまで直し、何を人に残すか)。定期実行の定義 (t3/workflows/) に置き、CLI は既定の文面を持たない。
 //                                    --dry-run は送らず・閉じず・状態を書かない
 //   claude-task notify [--task T-<n>] <title> <本文> [url]   Mac に通知する。クリックで担当 session へ移る (無ければ url を開く。terminal-notifier が要る)
@@ -502,7 +511,7 @@ function norm(t) {
     ...t,
     type: alt(t.type, 'work'), parent: alt(t.parent, ''), result: alt(t.result, ''), waiting_on: alt(t.waiting_on, ''),
     start_on: alt(t.start_on, ''), hold_until: alt(t.hold_until, ''),
-    kids_done: alt(t.kids_done, 0), t3_thread_id: alt(t.t3_thread_id, ''), stage: alt(t.stage, ''),
+    kids_done: alt(t.kids_done, 0), t3_thread_id: alt(t.t3_thread_id, ''), stage: alt(t.stage, ''), model: alt(t.model, ''),
   };
 }
 const readTask = id => norm(readJson(taskFile(id)));
@@ -1005,6 +1014,10 @@ function cmdSet(id, kvs) {
       case 'plan_topic':
         updateTask(id, t => { t.plan_topic = val; });
         break;
+      case 'model':
+        if (!/^[A-Za-z0-9._[\]-]*$/.test(val)) die('set: model は alias (opus / sonnet など) か正式名');
+        updateTask(id, (t, at) => { pushLog(t, at, 'model: ' + s0(alt(t.model, '')) + ' -> ' + val); t.model = val; });
+        break;
       case 't3_thread_id':
         updateTask(id, (t, at) => { pushLog(t, at, 't3_thread_id: ' + s0(alt(t.t3_thread_id, '')) + ' -> ' + val); t.t3_thread_id = val; });
         break;
@@ -1190,7 +1203,7 @@ async function launchSpec(id) {
     prompt = `[${id}]`;
   }
   prompt += '\n\n' + field(t, 'body');
-  return { id, dir: root, session_name: sname, worktree: wt, model: modelForType(type), prompt };
+  return { id, dir: root, session_name: sname, worktree: wt, model: field(t, 'model') || modelForType(type), prompt };
 }
 
 // ---------------------------------------------------------------------------
@@ -1674,9 +1687,35 @@ async function cmdPrs(args) {
 // 候補は起動可能 (queued・未ブロック・日付ゲート外) な作業だけ。成果物が PR でない種別 (分析・依頼・epic) は自動起動しない。
 // 親 epic が開始待ちの子は候補から外す (日付ゲートは親から引き継がれないため、ここで止める)。
 // 並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順。優先度は順だけを決める
+// 限定解除 (limit-release) が有効な間は、人の確認待ちの作業を枠から外し、dir で絞った範囲だけを数える・起動する (期限が来れば通常に戻る)
 const DISPATCH_SLOTS = 2;
-async function dispatchPlan(slots) {
+const limitReleaseFile = () => `${TASKS_DIR}/limit-release.json`;
+function limitRelease() {
+  let m;
+  try { m = readJson(limitReleaseFile()); } catch { return null; }
+  return m && m.until > epochNow() ? m : null;
+}
+// 頼んでも進まないだけの要確認 (人の答えを待っているとは限らない。利用上限で落ちた session もここに来る)
+const HOLD_STUCK = /回依頼しても|変化なし|^session 終了/;
+// 人の確認待ちの理由 ('' なら確認待ちではない)。session が動いている間は、答えをもらって進んでいるとみなす
+function humanWait(t, holds) {
+  if (t.live === 'busy') return '';
+  if (t.live === 'waiting') return '聞き返し中';
+  const tid = t.t3_thread_id, bin = tid !== '' ? t3Bin() : '';
+  if (bin) {
+    const st = threadState(bin, tid);
+    if (st.running) return '';
+    if (st.pending > 0) return '聞き返し中';
+  }
+  // 人に残したあとに、続きの依頼・段の変更・session の紐付けがあれば、もう止まっていない
+  const last = (t.log ?? []).map(l => ts(l?.msg)).filter(m => /^(回収: 人に残した|send |stage: |link )/.test(m)).at(-1) ?? '';
+  if (last.startsWith(COLLECT_HUMAN)) return '人に残した';
+  return holds.has(t.id) && !last.startsWith('stage: ') ? '要確認' : '';
+}
+async function dispatchPlan(slots, mode) {
   const e = await enriched({ repos: 'none' });
+  const inScope = t => !mode?.dirs?.length || mode.dirs.some(d => t.dir.includes(d));
+  const skip = new Set(mode?.skip ?? []);
   const open = e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped');
   const byId = new Map(open.map(t => [t.id, t]));
   const tnum = t => Number(ltrim(ts(t.id), 'T-'));
@@ -1684,10 +1723,10 @@ async function dispatchPlan(slots) {
   const stg = t => t.stage === '' ? 'impl' : t.stage;
 
   // 日付ゲート中 (開始待ち / 保留中) は意図して止めているので枠に数えない (保留期限が到来したものは数える)
-  const started = open.filter(t => t.type === 'work' && t.status === 'running' && t.gate !== 'start' && t.gate !== 'hold');
+  const started = open.filter(t => t.type === 'work' && t.status === 'running' && t.gate !== 'start' && t.gate !== 'hold' && inScope(t));
   const needGh = started.some(t => (t.prs ?? []).length > 0);
   if (needGh && !commandV('gh')) die('dispatch: gh が必要です');
-  const occupying = (await Promise.all(started.map(async t => {
+  const inSlot = (await Promise.all(started.map(async t => {
     const refs = words((t.prs ?? []).map(jqRaw));
     if (!refs.length) return { ...brief(t), live: t.live, stage: stg(t), prs: [], reason: 'PR なし' };
     const prs = (await Promise.all(refs.map(viewPr))).map(p => ({ ref: p.ref, state: p.state ?? null, draft: p.draft ?? null, ...(p.error ? { error: p.error } : {}) }));
@@ -1696,24 +1735,62 @@ async function dispatchPlan(slots) {
     return null;
   }))).filter(x => x !== null);
   const sortKey = t => [t.priority, tnum(t)];
-  occupying.sort((a, b) => cmp(sortKey(a), sortKey(b)));
+  inSlot.sort((a, b) => cmp(sortKey(a), sortKey(b)));
+  let holds = new Set();
+  if (mode) { try { holds = new Set(Object.values(readJson(collectStateFile())).filter(v => v?.hold && !HOLD_STUCK.test(v.hold)).map(v => v.id)); } catch { /* 回収がまだ動いていない */ } }
+  const occupying = [], released = [];
+  for (const o of inSlot) {
+    const wait = mode ? humanWait(byId.get(o.id), holds) : '';
+    if (wait) released.push({ ...o, wait }); else occupying.push(o);
+  }
 
   const dependents = id => open.filter(x => (x.blocking ?? []).includes(id)).length;
   const parentGated = t => t.parent !== '' && byId.get(t.parent)?.gate === 'start';
   const candidates = sortBy(
-    open.filter(t => t.type === 'work' && t.status === 'queued' && t.blocking.length === 0 && t.gate === '' && !parentGated(t)),
+    open.filter(t => t.type === 'work' && t.status === 'queued' && t.blocking.length === 0 && t.gate === '' && !parentGated(t) && inScope(t) && !skip.has(t.id)),
     t => [t.priority, -dependents(t.id), tnum(t)]);
   const free = Math.max(0, slots - occupying.length);
   return {
-    slots, used: occupying.length, free,
-    occupying,
+    slots, used: occupying.length, free, mode: mode ?? null,
+    occupying, released,
     picks: candidates.slice(0, free).map(t => ({ ...brief(t), dependents: dependents(t.id) })),
     waiting: candidates.length - Math.min(free, candidates.length),
   };
 }
 
+const localStamp = sec => { const d = new Date(sec * 1000); return `${ymd(d)}T${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+const modeLine = m => `限定解除 (確認待ちを枠に数えない) · ${localStamp(m.until)} まで · 範囲 ${m.dirs.length ? m.dirs.join(', ') : 'すべて'}${m.slots === null ? '' : ` · 枠 ${m.slots}`}${m.skip.length ? ` · 除外 ${m.skip.join(', ')}` : ''}`;
+function cmdLimitRelease(args) {
+  const op = args[0] ?? '';
+  if (op === '') { const m = limitRelease(); out(m ? modeLine(m) : '通常 (限定解除は無効)'); return; }
+  if (op === 'off') {
+    if (args.length > 1) die(`limit-release: 不明な引数 ${args[1]}`);
+    fs.rmSync(limitReleaseFile(), { force: true });
+    out('通常に戻しました');
+    return;
+  }
+  if (op !== 'on') die('limit-release: on / off (引数なしで表示)');
+  const m = { dirs: [], skip: [], slots: null, until: epochNow() + 86400 };
+  for (let i = 1; i < args.length; i += 2) {
+    const k = args[i], v = args[i + 1] ?? '';
+    if (!['--dirs', '--skip', '--slots', '--until'].includes(k)) die(`limit-release: 不明な引数 ${k}`);
+    if (v === '') die(`limit-release: ${k} の値が必要です`);
+    if (k === '--dirs') m.dirs = csvToArr(v);
+    else if (k === '--skip') { m.skip = csvToArr(v); m.skip.forEach(requireTask); }
+    else if (k === '--slots') { if (!/^[0-9]+$/.test(v)) die('limit-release: --slots は 0 以上の整数'); m.slots = Number(v); }
+    else {
+      const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v) ? Date.parse(v) / 1000 : NaN;
+      if (!(at > epochNow())) die('limit-release: --until は未来の YYYY-MM-DDTHH:MM');
+      m.until = at;
+    }
+  }
+  writeJsonAtomic(limitReleaseFile(), m);
+  out(modeLine(m));
+}
+
 async function cmdDispatch(args) {
-  let slots = DISPATCH_SLOTS, launch = false, json = false;
+  const mode = limitRelease();
+  let slots = mode?.slots ?? DISPATCH_SLOTS, launch = false, json = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--launch') launch = true;
     else if (args[i] === '--json') json = true;
@@ -1723,8 +1800,20 @@ async function cmdDispatch(args) {
       slots = Number(v);
     } else die(`dispatch: 不明な引数 ${args[i]}`);
   }
-  const plan = await dispatchPlan(slots);
+  let plan = await dispatchPlan(slots, mode);
+  const refill = [];
   if (launch) {
+    // 補充: 起動できる作業が空きに足りなければ、入口から足りない数だけ積んで選び直す。入口が空なら足りないまま進める
+    const lack = plan.free - plan.picks.length;
+    if (lack > 0 && intakeSources().length) {
+      const r = run(process.execPath, [SCRIPT, 'intake', '--add', '--json', '--refill', String(lack), ...(mode?.dirs.length ? ['--dirs', mode.dirs.join(',')] : [])]);
+      try {
+        const o = JSON.parse(r.stdout);
+        refill.push(...o.added.map(a => `${a.id} ${a.title} — ${a.url}`), ...o.errors.map(x => `失敗 ${x.source}: ${x.error}`));
+        if (o.added.length) plan = await dispatchPlan(slots, mode);
+      } catch { refill.push(`失敗: ${chomp(r.stderr) || '入口の出力を読めません'}`); }
+    }
+    plan.refill = refill;
     // launch は失敗時に終了するため、1 件ずつ別プロセスで呼ぶ (1 件の失敗で残りを止めない)
     plan.launched = plan.picks.map(p => {
       const r = run(process.execPath, [SCRIPT, 'launch', ts(p.id)]);
@@ -1735,10 +1824,16 @@ async function cmdDispatch(args) {
   if (json) { out(toJSON(plan)); return; }
   const line = t => `  ${pad(ts(t.id), 6)}  ${pad(plabel(t.priority), 8)}  ${t.title}`;
   const L = [`${launch ? `[${now()}] ` : ''}枠 ${plan.used}/${plan.slots} (空き ${plan.free})`];
+  if (mode) L.push(modeLine(mode));
   if (plan.occupying.length) {
     L.push('', '■ 枠の中 (PR が ready になるまで)');
     for (const t of plan.occupying) L.push(`${line(t)}  — ${t.reason} · 段 ${t.stage}${t.live ? ` · session ${t.live}` : ''}`);
   }
+  if (plan.released.length) {
+    L.push('', '■ 確認待ち (枠から外した。答えれば続きが進む)');
+    for (const t of plan.released) L.push(`${line(t)}  — ${t.wait} · ${t.reason} · 段 ${t.stage}`);
+  }
+  if (refill.length) L.push('', '■ 入口から補充した', ...refill.map(x => `  ${x}`));
   L.push('', launch ? '■ 起動した' : '■ 起動する (--launch で実行)');
   if (!plan.picks.length) L.push(plan.free === 0 ? '  (空きなし)' : '  (候補なし)');
   for (const t of plan.picks) {
@@ -1799,20 +1894,28 @@ function intakeTitle(t) {
   return c.slice(0, cut).join('').trim();
 }
 async function cmdIntake(args) {
-  let add = false, json = false;
-  for (const a of args) {
+  // --refill N (dispatch の補充が使う): 起動できる作業が尽きているので上限 (intake.max) を見ず、入口をまたいで合計 N 件だけ積む。--dirs は入口の dir で絞る
+  let add = false, json = false, refill = 0, dirs = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
     if (a === '--add') add = true;
     else if (a === '--json') json = true;
+    else if (a === '--refill') {
+      const v = args[++i];
+      if (!/^[1-9][0-9]*$/.test(v ?? '')) die('intake: --refill は 1 以上の整数');
+      refill = Number(v);
+    } else if (a === '--dirs') dirs = csvToArr(args[++i] ?? '');
     else die(`intake: 不明な引数 ${a}`);
   }
-  const sources = intakeSources();
+  const sources = intakeSources().filter(s => !dirs.length || dirs.some(d => s.dir.includes(d)));
   const R = { added: [], picked: [], none: [], errors: [] };
   const tasks = loadTasks();
   let max = 50;
   try { const m = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).intake?.max; if (Number.isInteger(m) && m >= 0) max = m; } catch { /* 既定のまま */ }
   const e = await enriched({ repos: 'none' });
-  let room = max - e.tasks.filter(t => t.status === 'queued' && t.type !== 'epic' && t.blocking.length === 0).length;
+  let room = refill || max - e.tasks.filter(t => t.status === 'queued' && t.type !== 'epic' && t.blocking.length === 0).length;
   for (const s of sources) {
+    if (refill && room <= 0) break;
     const name = s.name || s.repo;
     const list = ghJson(['issue', 'list', '-R', s.repo, '--state', 'open', '--label', s.label, '--limit', '100', '--json', 'number,title,labels,assignees,createdAt,url']);
     if (list.error) { R.errors.push({ source: name, error: list.error }); continue; }
@@ -1830,7 +1933,7 @@ async function cmdIntake(args) {
       const fill = x => x.replaceAll('{ref}', ref).replaceAll('{url}', issue.url).replaceAll('{title}', issue.title);
       const body = `${fill(typeof s.request === 'string' && s.request ? s.request : '{ref} を実装して PR を出す。')}\n\n${INTAKE_MARK}${issue.url}\n${issue.title}`;
       const item = { source: name, ref, url: issue.url, title };
-      if (!add) { R.picked.push(item); continue; }
+      if (!add) { R.picked.push(item); if (refill) room--; continue; }
       const r = run(process.execPath, [SCRIPT, 'add', '--type', 'work', '--dir', s.dir, '--priority', String(s.priority ?? 4),
         ...(s.customer ? ['--customer', s.customer] : []), '--body', body, '--', title]);
       const id = (r.stdout.match(/T-[0-9]+/) ?? [''])[0];
@@ -1968,7 +2071,7 @@ function cmdSend(args) {
 // ready への切り替え: draft のうち、CI が通り、conflict と未 resolve の thread が無く、check の gaps が空のものを ready にする (merge はしない)
 // 注入 (~/.claude/local.json の collect.rules。タスクの dir に部分一致した最初の 1 件):
 //   {"dir": "<org>/<repo>", "check": "<command>", "resolver": "<skill>", "notes": "<依頼文に足す一言>", "handoff_label": "<引き渡しの印のラベル>"}
-//   check は stdin に PR の事実 (JSON) を受け、{"residuals": [{"kind","count","summary"}], "hold": "<要確認の理由 or 空>", "gaps": ["<ready に足りないもの>"]} を stdout に返す
+//   check は stdin に PR の事実 (JSON) を受け、{"residuals": [{"kind","count","summary"}], "hold": "<要確認の理由 or 空>", "gaps": ["<ready に足りないもの>"], "reported": <評価報告があるか>} を stdout に返す
 //   gaps は評価報告の件数など repo 固有の ready の基準。返さなければ機械では ready にしない。collect.root は、タスクの無い draft を引き取るときの clone の親 (<root>/<owner>/<repo>)
 //   resolver は依頼文で使わせる skill。無ければ /work-to-pr の回収ループ
 const COLLECT_MAX_SENDS = 3;
@@ -2015,12 +2118,6 @@ function sessionAwaySec(t, nowe) {
 }
 
 // local.json の <key>.rules から dir に一致する最初の規則 (無ければ null)。<key>.notes は全体の一言
-// 別の自動処理が「人に引き渡した」印として付けるラベル (collect.rules の handoff_label を集める)
-function handoffLabels() {
-  let c;
-  try { c = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).collect; } catch { return []; }
-  return unique((Array.isArray(c?.rules) ? c.rules : []).map(r => r?.handoff_label).filter(l => typeof l === 'string' && l));
-}
 function localRule(key, dir) {
   let c;
   try { c = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8'))[key]; } catch { return null; }
@@ -2031,26 +2128,35 @@ function localRule(key, dir) {
 }
 
 const THREADS_QUERY = `query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){
-  reviewThreads(first:100){nodes{isResolved path head:comments(first:1){nodes{body}} tail:comments(last:1){nodes{author{login}}}}}}}}`;
+  viewerDidAuthor reviewThreads(first:100){nodes{isResolved path head:comments(first:1){nodes{author{__typename} body}} tail:comments(last:1){nodes{author{login}}}}}}}}`;
 // PR 1 本の残件の材料。threads は GraphQL が使えなければ null (件数を推測しない)
 async function prFacts(ref) {
   const h = ref.indexOf('#');
   const repo = ref.slice(0, h), num = ref.slice(h + 1);
-  const r = await runAsync('gh', ['pr', 'view', num, '--repo', repo, '--json', 'state,url,title,isDraft,mergedAt,mergeable,updatedAt,headRefName,headRefOid,author,statusCheckRollup,labels']);
-  if (r.code !== 0) return { ref, error: chomp(r.stderr) || chomp(r.stdout) };
   let pr;
-  try { pr = JSON.parse(r.stdout); } catch (e) { return { ref, error: `gh の出力を JSON として読めません: ${e.message}` }; }
+  // conflict の有無は、読まれてから GitHub が計算する。計算中 (UNKNOWN) なら少し待って読み直す
+  for (let i = 0; ; i++) {
+    const r = await runAsync('gh', ['pr', 'view', num, '--repo', repo, '--json', 'state,url,title,isDraft,mergedAt,mergeable,updatedAt,headRefName,headRefOid,author,statusCheckRollup,labels']);
+    if (r.code !== 0) return { ref, error: chomp(r.stderr) || chomp(r.stdout) };
+    try { pr = JSON.parse(r.stdout); } catch (e) { return { ref, error: `gh の出力を JSON として読めません: ${e.message}` }; }
+    if (pr.state !== 'OPEN' || pr.mergeable !== 'UNKNOWN' || i >= 2) break;
+    await new Promise(ok => setTimeout(ok, 4000));
+  }
   const verdict = c => alt(c.conclusion, '') !== '' ? c.conclusion : alt(c.state, '');
   const checks = alt(pr.statusCheckRollup, []);
   const failing = unique(checks.filter(c => PR_FAIL.includes(verdict(c))).map(c => alt(c.name, '') || alt(c.context, '?')));
-  const pending = checks.some(c => (alt(c.status, '') !== '' && c.status !== 'COMPLETED') || ['PENDING', 'EXPECTED'].includes(verdict(c)));
+  // 結果 (conclusion) が出ていれば終わっている。GitHub 側で status だけ IN_PROGRESS のまま残ることがあるので、status だけでは決めない
+  const running = checks.filter(c => (alt(c.status, '') !== '' && c.status !== 'COMPLETED' && alt(c.conclusion, '') === '') || ['PENDING', 'EXPECTED'].includes(verdict(c)));
+  const since = Math.max(0, ...running.map(c => Date.parse(c.startedAt ?? '') / 1000 || 0));
   const author = alt(pr.author?.login, '');
   const [owner, name] = repo.split('/');
   const g = await runAsync('gh', ['api', 'graphql', '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `pr=${num}`, '-f', `query=${THREADS_QUERY}`]);
-  let threads = null, open = 0;
+  let threads = null, open = 0, mine = null, bots = 0;
   if (g.code === 0) {
     try {
-      const nodes = JSON.parse(g.stdout).data.repository.pullRequest.reviewThreads.nodes;
+      const gp = JSON.parse(g.stdout).data.repository.pullRequest, nodes = gp.reviewThreads.nodes;
+      mine = gp.viewerDidAuthor === true;
+      bots = nodes.filter(n => !n.isResolved && n.head?.nodes?.[0]?.author?.__typename === 'Bot' && alt(n.tail?.nodes?.[0]?.author?.login, '') === author).length;
       open = nodes.filter(n => !n.isResolved).length;
       threads = nodes.filter(n => !n.isResolved && alt(n.tail?.nodes?.[0]?.author?.login, '') !== author).map(n => {
         const body = alt(n.head?.nodes?.[0]?.body, '').replace(/<!--[\s\S]*?-->/g, '').trim().split('\n').find(l => l.trim() !== '') ?? '';
@@ -2061,8 +2167,8 @@ async function prFacts(ref) {
   return {
     ref, repo, number: Number(num), url: pr.url ?? null, title: pr.title ?? null, state: pr.state ?? null, merged: !isNull(pr.mergedAt),
     draft: pr.isDraft ?? null, head_ref: alt(pr.headRefName, ''), head_sha: alt(pr.headRefOid, ''), author,
-    mergeable: alt(pr.mergeable, ''), updated: alt(pr.updatedAt, ''), checks: checks.length, open_threads: open,
-    failing_checks: failing, ci_pending: pending, unresolved_threads: threads, labels: alt(pr.labels, []).map(l => alt(l?.name, '')).filter(Boolean),
+    mergeable: alt(pr.mergeable, ''), updated: alt(pr.updatedAt, ''), checks: checks.length, open_threads: open, bot_threads: bots, mine,
+    failing_checks: failing, ci_pending: running.length > 0, ci_since: since, unresolved_threads: threads, labels: alt(pr.labels, []).map(l => alt(l?.name, '')).filter(Boolean),
   };
 }
 
@@ -2072,24 +2178,47 @@ function runCheck(cmd, facts) {
   try {
     const o = JSON.parse(r.stdout);
     return { residuals: Array.isArray(o.residuals) ? o.residuals.filter(x => x && typeof x.kind === 'string') : [], hold: typeof o.hold === 'string' ? o.hold : '',
-      gaps: Array.isArray(o.gaps) ? o.gaps.filter(x => typeof x === 'string' && x) : null };
+      gaps: Array.isArray(o.gaps) ? o.gaps.filter(x => typeof x === 'string' && x) : null, reported: o.reported !== false };
   } catch (e) { return { error: `check の出力を JSON として読めません: ${e.message}` }; }
 }
 
 // draft の PR を ready にするのに足りないもの (空なら ready にしてよい)。CI・conflict・thread はここで見て、評価報告の件数は check の gaps に任せる。
 // check が gaps を返さない repo は機械では判定できないので、ready にするのは担当 session だけ
+const GAP_COMPUTING = 'conflict の有無を GitHub が計算中';
 function readyGaps(f, c) {
   const g = [];
   if (f.failing_checks.length) g.push(`CI fail: ${f.failing_checks.join(', ')}`);
   else if (f.ci_pending) g.push('CI が実行中');
   else if (!f.checks) g.push('CI の結果が無い');
   if (f.mergeable === 'CONFLICTING') g.push('conflict');
-  else if (f.mergeable !== 'MERGEABLE') g.push('conflict の有無を GitHub が計算中');
+  else if (f.mergeable !== 'MERGEABLE') g.push(GAP_COMPUTING);
   if (f.open_threads) g.push(`未 resolve の thread ${f.open_threads} 件`);
   if (!Array.isArray(c?.gaps)) g.push('評価報告を読む check が無い'); else g.push(...c.gaps);
   if (isWip(f)) g.push('title が作業中 (WIP)');
   return g;
 }
+// PR の残件。CI の fail と未 resolve の thread (最後が PR 作者の返信なら相手待ち) に、check の判定を重ねる (同じ kind を返したら check の数を採る)。
+// ready の PR には draft と同じ基準も当てる: conflict、bot の thread の閉じ残し (人の thread は返信まででよい)、評価報告の件数。評価報告が無いだけなら数えない。
+// prev は前回の状態。conflict の有無が計算中の間は前回の判定を引き継ぐ (残件が消えて回数が 0 に戻るのを防ぐ)
+function prResiduals(f, c, prev) {
+  const rs = [];
+  if (f.failing_checks.length) rs.push({ kind: 'ci', count: f.failing_checks.length, summary: `CI fail: ${f.failing_checks.join(', ')}` });
+  if (f.unresolved_threads.length) {
+    rs.push({ kind: 'thread', count: f.unresolved_threads.length,
+      summary: `未 resolve の thread: ${f.unresolved_threads.slice(0, 5).map(x => `${x.path || '(全体)'} ${x.summary}`.trim()).join(' / ')}` });
+  }
+  for (const x of c?.residuals ?? []) {
+    const i = rs.findIndex(y => y.kind === x.kind);
+    if (i >= 0) rs[i] = x; else rs.push(x);
+  }
+  if (f.draft === false) {
+    if (f.mergeable === 'CONFLICTING' || (f.mergeable !== 'MERGEABLE' && / (.*,)?conflict:/.test(prev?.sig ?? ''))) rs.push({ kind: 'conflict', count: 1, summary: 'conflict' });
+    if (f.bot_threads) rs.push({ kind: 'bot-thread', count: f.bot_threads, summary: '返信したまま resolve していない bot の thread' });
+    if (c?.reported !== false && c?.gaps?.length) rs.push({ kind: 'audit', count: 1, summary: `評価報告: ${c.gaps.join('、')}` });
+  }
+  return rs.filter(x => Number(x.count) > 0);
+}
+const residualSig = (f, rs) => `${f.head_sha} ${rs.map(x => `${x.kind}:${x.count}`).sort().join(',')}`;
 const isWip = f => /\bWIP\b|do not merge/i.test(f.title ?? ''); // 人が作業中と書いた PR は ready にも引き取りもしない
 const quietSec = f => epochNow() - (Date.parse(f.updated) / 1000 || epochNow());
 function promote(f, dry) {
@@ -2175,7 +2304,7 @@ async function cmdCollect(args) {
     lock();
     let st = {};
     try { st = readJson(collectStateFile()); } catch { st = {}; }
-    const key = st[release] ? release : st[`stalled:${release}`] ? `stalled:${release}` : `untasked:${release}`;
+    const key = st[release] ? release : `stalled:${release}`;
     const hit = st[key];
     if (hit) { delete st[key]; writeJsonAtomic(collectStateFile(), st); }
     unlock();
@@ -2188,7 +2317,7 @@ async function cmdCollect(args) {
     // 要確認 (人が拾うもの) の一覧。PR は読まず、前回までの状態だけを出す
     let st = {};
     try { st = readJson(collectStateFile()); } catch { st = {}; }
-    const rows = Object.entries(st).filter(([, v]) => v?.hold).map(([k, v]) => ({ ref: k.startsWith('stalled:') ? '(枠の中)' : k.replace(/^untasked:/, ''), id: v.id, reason: v.hold, days: Math.floor((epochNow() - (v.held_at ?? epochNow())) / 86400) }));
+    const rows = Object.entries(st).filter(([, v]) => v?.hold).map(([k, v]) => ({ ref: k.startsWith('stalled:') ? '(枠の中)' : k, id: v.id, reason: v.hold, days: Math.floor((epochNow() - (v.held_at ?? epochNow())) / 86400) }));
     if (json) { out(toJSON(rows)); return; }
     out(rows.length ? sortBy(rows, r => [-r.days, r.ref]).map(r => `${r.id} ${r.ref} (${r.days} 日): ${r.reason}`).join('\n') : '要確認なし');
     return;
@@ -2199,7 +2328,7 @@ async function cmdCollect(args) {
   const nowe = epochNow();
   const e = await enriched({ repos: 'none' });
   const td = today();
-  const R = { merged: [], resolved: [], sent: [], skipped: [], held: [], holding: [], errors: [], closed_unmerged: [], gated: [], blocked: [], draft: [], promoted: [], adopted: [], remind: [] };
+  const R = { merged: [], resolved: [], sent: [], skipped: [], held: [], holding: [], errors: [], closed_unmerged: [], gated: [], blocked: [], waiting: [], draft: [], promoted: [], adopted: [], remind: [] };
   const seen = new Set();
   const tasks = [];
   for (const t of e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped' && (t.prs ?? []).length > 0)) {
@@ -2233,24 +2362,12 @@ async function cmdCollect(args) {
       if (f.merged) continue;
       if (f.state !== 'OPEN') { R.closed_unmerged.push({ id: t.id, ref: f.ref, url: f.url }); continue; }
       if (f.unresolved_threads === null) { R.errors.push({ id: t.id, ref: f.ref, error: 'review thread を読めません (GraphQL)' }); continue; }
-      const residuals = [];
-      if (f.failing_checks.length) residuals.push({ kind: 'ci', count: f.failing_checks.length, summary: `CI fail: ${f.failing_checks.join(', ')}` });
-      if (f.unresolved_threads.length) {
-        residuals.push({ kind: 'thread', count: f.unresolved_threads.length,
-          summary: `未 resolve の thread: ${f.unresolved_threads.slice(0, 5).map(x => `${x.path || '(全体)'} ${x.summary}`.trim()).join(' / ')}` });
-      }
-      let hold = '', c = null;
-      if (rule?.check) {
-        c = runCheck(rule.check, { id: t.id, ...f, residuals });
-        if (c.error) { R.errors.push({ id: t.id, ref: f.ref, error: c.error }); continue; }
-        // check は既定の残件を置き換えてよい (同じ kind を返したら check の数を採る)
-        for (const x of c.residuals) {
-          const i = residuals.findIndex(y => y.kind === x.kind);
-          if (i >= 0) residuals[i] = x; else residuals.push(x);
-        }
-        for (let i = residuals.length - 1; i >= 0; i--) if (!(Number(residuals[i].count) > 0)) residuals.splice(i, 1);
-        hold = c.hold;
-      }
+      // 他人の PR には触らない (ready にも、直す依頼もしない)。merge 済みの片付けだけ行う
+      if (!f.mine) { R.waiting.push({ id: t.id, title: t.title, ref: f.ref, url: f.url, residuals: [], reason: '自分の PR ではない (merge されるのを待つだけ)' }); continue; }
+      const c = rule?.check ? runCheck(rule.check, { id: t.id, ...f }) : null;
+      if (c?.error) { R.errors.push({ id: t.id, ref: f.ref, error: c.error }); continue; }
+      const residuals = prResiduals(f, c, state[f.ref]);
+      let hold = c?.hold ?? '';
       // draft は作業中 (ready までは /work-to-pr の担当) なので、別の自動処理が人に引き渡した項目 (handoff) だけを扱う
       if (f.draft === true) {
         // 基準を満たした draft は ready にする。session が動いている・聞き返し中・人に残した作業は、中身が決まっていないので触らない
@@ -2280,7 +2397,7 @@ async function cmdCollect(args) {
         if (prev) { R.resolved.push(brief); delete state[f.ref]; }
         continue;
       }
-      const sig = `${f.head_sha} ${residuals.map(x => `${x.kind}:${x.count}`).sort().join(',')}`;
+      const sig = residualSig(f, residuals);
       const st = prev ? { ...prev } : { id: t.id, sent: 0, sig: '', last_sent: 0, hold: '' };
       if (st.sig !== sig && st.hold) { st.hold = ''; st.sent = 0; }
       // 聞き返しで止まっていた session が動き出したら、要確認を外す
@@ -2325,76 +2442,65 @@ async function cmdCollect(args) {
       state[f.ref] = st;
     }
   }
-  // 4. 引き渡しのラベルが付いた自分の open な PR のうち、どのタスクにも紐づかないものを挙げる (届け先が無いので人が積む)
-  const tasked = new Set(e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped').flatMap(t => words((t.prs ?? []).map(jqRaw))));
-  for (const label of handoffLabels()) {
-    const r = await runAsync('gh', ['search', 'prs', '--author', '@me', '--state', 'open', '--label', label, '--limit', '100', '--json', 'repository,number,url,title']);
-    if (r.code !== 0) { R.errors.push({ id: '-', ref: `label:${label}`, error: chomp(r.stderr) || chomp(r.stdout) }); continue; }
-    let list = [];
-    try { list = JSON.parse(r.stdout); } catch { list = []; }
-    for (const x of list) {
-      const ref = `${alt(x.repository?.nameWithOwner, '')}#${x.number}`;
-      if (tasked.has(ref)) continue;
-      const key = `untasked:${ref}`;
-      // 引き渡しのあとで解消していることがあるので、残件 (check の判定を含む) があるものだけ挙げる
-      const f = await prFacts(ref);
-      if (f.error || f.state !== 'OPEN' || f.unresolved_threads === null) continue;
-      const rule = localRule('collect', ref);
-      const c = rule?.check ? runCheck(rule.check, { id: '-', ...f, residuals: [] }) : { residuals: [], hold: '' };
-      if (c.error) { R.errors.push({ id: '-', ref, error: c.error }); continue; }
-      if (!c.hold && !c.residuals.some(y => Number(y.count) > 0)) continue;
-      seen.add(key);
-      const reason = `引き渡し済み (${label}) でタスクなし`;
-      if (state[key]) { R.holding.push({ key, id: '-', title: x.title, ref, url: x.url, residuals: [], sent: 0, human: '', reason, held_at: state[key].held_at ?? nowe, days: Math.floor((nowe - (state[key].held_at ?? nowe)) / 86400) }); continue; }
-      state[key] = { id: '-', sent: 0, sig: '', last_sent: 0, hold: reason, held_at: nowe };
-      R.held.push({ id: '-', title: x.title, ref, url: x.url, residuals: [], sent: 0, human: '', reason, held_at: nowe });
-    }
-  }
-  // 4b. どのタスクにも紐づかない自分の draft (collect.rules の対象 repo だけ)。基準を満たせば ready にし、足りなければタスクにして引き取り、
-  //     session を起動して ready まで進めさせる (起動は 1 回 1 件の枠を共有。引き取った作業が実行中の間は次を引き取らない)。以後は 5 が面倒を見る
+  // 4. どのタスクにも紐づかない自分の PR (collect.rules の対象 repo だけ)。基準を満たした draft は ready にし、足りない draft と残件のある ready の PR は
+  //    タスクにして引き取り、session を起動して続きをさせる (起動は 1 回 1 件の枠を共有。引き取った作業が実行中の間は次を引き取らない)。
+  //    以後は draft なら 5、ready なら 2 が面倒を見る。今回触らないものは、黙って飛ばさず理由を waiting に挙げる
   if (dry || stalledInstr.trim()) {
-    const r = await runAsync('gh', ['search', 'prs', '--author', '@me', '--state', 'open', '--draft', '--limit', '100', '--json', 'repository,number,updatedAt']);
+    const tasked = new Set(e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped').flatMap(t => words((t.prs ?? []).map(jqRaw))));
+    const r = await runAsync('gh', ['search', 'prs', '--author', '@me', '--state', 'open', '--limit', '100', '--json', 'repository,number,updatedAt']);
     let list = [];
-    if (r.code !== 0) R.errors.push({ id: '-', ref: 'draft の検索', error: chomp(r.stderr) || chomp(r.stdout) });
+    if (r.code !== 0) R.errors.push({ id: '-', ref: '自分の PR の検索', error: chomp(r.stderr) || chomp(r.stdout) });
     else try { list = JSON.parse(r.stdout); } catch { list = []; }
     const refs = list.map(x => `${alt(x.repository?.nameWithOwner, '')}#${x.number}`).filter(ref => !tasked.has(ref) && localRule('collect', ref));
-    const fs4 = sortBy((await Promise.all(refs.map(prFacts))), f => f.updated ?? '');
+    const own = sortBy((await Promise.all(refs.map(prFacts))), f => f.updated ?? '');
     let adopting = e.tasks.some(t => t.live === 'busy' && ts(t.body).includes(COLLECT_ADOPT_MARK));
-    for (const f of fs4) {
+    for (const f of own) {
       if (f.error || f.unresolved_threads === null) { R.errors.push({ id: '-', ref: f.ref, error: f.error || 'review thread を読めません (GraphQL)' }); continue; }
-      if (f.state !== 'OPEN' || f.draft !== true || quietSec(f) < COLLECT_PROMOTE_QUIET_SEC) continue;
+      if (f.state !== 'OPEN' || !f.mine) continue;
       const rule = localRule('collect', f.ref);
-      const c = rule.check ? runCheck(rule.check, { id: '-', ...f, residuals: [] }) : null;
+      const c = rule.check ? runCheck(rule.check, { id: '-', ...f }) : null;
       if (c?.error) { R.errors.push({ id: '-', ref: f.ref, error: c.error }); continue; }
-      const gaps = readyGaps(f, c);
+      const residuals = prResiduals(f, c, null);
+      const gaps = f.draft ? readyGaps(f, c) : residuals.map(x => x.summary || x.kind);
       const b = { id: '-', title: f.title, ref: f.ref, url: f.url, residuals: gaps };
+      const wait = reason => R.waiting.push({ ...b, reason });
       if (!gaps.length) {
+        if (!f.draft) continue;
+        if (quietSec(f) < COLLECT_PROMOTE_QUIET_SEC) { wait('更新から 1 時間たっていない'); continue; }
         const er = promote(f, dry);
         if (er) R.errors.push({ id: '-', ref: f.ref, error: er }); else R.promoted.push(b);
         continue;
       }
-      if (quietSec(f) < COLLECT_ADOPT_QUIET_SEC || f.ci_pending || f.mergeable === 'UNKNOWN' || isWip(f)) continue;
+      if (isWip(f)) { wait('title が作業中 (WIP)'); continue; }
+      if (quietSec(f) < COLLECT_ADOPT_QUIET_SEC) { wait('更新から 1 日たっていない'); continue; }
+      if (f.ci_pending && nowe - f.ci_since < COLLECT_ADOPT_QUIET_SEC) { wait('CI が実行中'); continue; } // 1 日以上終わらない CI は止まっているとみなして引き取る
+      if (gaps.every(x => x === GAP_COMPUTING)) { wait(GAP_COMPUTING); continue; }
       if (spawned >= 1 || adopting) { R.skipped.push({ ...b, reason: '引き取りは 1 件ずつ (次回)' }); continue; }
       const dir = localRepoDir(f.repo, e.tasks);
       if (!dir) { R.errors.push({ id: '-', ref: f.ref, error: `${f.repo} の clone が見つからず引き取れない (local.json の collect.root)` }); continue; }
       spawned++; adopting = true;
       if (dry) { R.adopted.push(b); continue; }
-      const body = `既にある draft の PR ${f.url} を ready まで進める。新しい PR は作らず、branch ${f.head_ref} の続きとして直す。\n\n${COLLECT_ADOPT_MARK}${f.url}`;
+      const body = `既にある ${f.draft ? 'draft の PR' : 'PR'} ${f.url} ${f.draft ? 'を ready まで進める' : 'の残件を直す (ready のまま)'}。新しい PR は作らず、branch ${f.head_ref} の続きとして直す。\n\n${COLLECT_ADOPT_MARK}${f.url}`;
       const a = run(process.execPath, [SCRIPT, 'add', '--type', 'work', '--dir', dir, '--body', body, '--', cpSlice(f.title.replace(/^\w+(\([^)]*\))?!?:\s*/, ''), 0, 40)]);
       const id = (a.stdout.match(/T-[0-9]+/) ?? [''])[0];
       if (a.code !== 0 || !id) { R.errors.push({ id: '-', ref: f.ref, error: `タスクにできない (${chomp(a.stderr).split('\n').at(-1)})` }); continue; }
       run(process.execPath, [SCRIPT, 'set', id, `prs=${f.ref}`]);
       const w = headWorktree(dir, f.repo.split('/')[1], f.head_ref);
       const msg = [
-        `回収 (claude-task collect) からの依頼です。draft のまま止まっている PR ${f.url} を引き取り、${id} にしました。ready まで進めてください。足りないもの: ${gaps.join(' / ')}。`,
+        f.draft
+          ? `回収 (claude-task collect) からの依頼です。draft のまま止まっている PR ${f.url} を引き取り、${id} にしました。ready まで進めてください。足りないもの: ${gaps.join(' / ')}。`
+          : `回収 (claude-task collect) が、残件のある ready の PR ${f.url} を引き取り、${id} にしました。`,
         w.path ? `作業場所は既存の worktree ${w.path} (新しい worktree は作らない)。` : `branch ${f.head_ref} の worktree は残っていません。origin から取得して worktree を作ってから作業してください (新しい branch も PR も作らない)。`,
         ...(awayInstr.trim() ? [awayInstr.trim()] : []),
-        workRunnerBrief(id),
-        stalledInstr.trim(),
-        `人の判断が要って進められないときだけ \`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して止まってください。`,
+        ...(f.draft
+          ? [workRunnerBrief(id), stalledInstr.trim(), `人の判断が要って進められないときだけ \`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して止まってください。`]
+          : [collectMessage(id, f, residuals, rule, instructions)]),
       ].join('\n');
       const d = deliver(id, msg, { spawnDir: dir, spawnBackend: 't3' });
-      if (d.ok) R.adopted.push({ ...b, id }); else R.errors.push({ id, ref: f.ref, error: d.reason });
+      if (!d.ok) { R.errors.push({ id, ref: f.ref, error: d.reason }); continue; }
+      R.adopted.push({ ...b, id });
+      // ready の PR は次回から 2 が見る。同じ残件をすぐに頼み直さないよう、今の依頼を 1 回目として残す
+      if (!f.draft) { state[f.ref] = { id, sent: 1, sig: residualSig(f, residuals), last_sent: nowe, hold: '' }; seen.add(f.ref); }
     }
   }
   // 5. 枠の中 (起動してから PR が ready になるまで) で止まっている作業を拾う。数えるのは解放 (dispatch) が枠に数えるのと同じ集合。
@@ -2402,7 +2508,7 @@ async function cmdCollect(args) {
   //    実行中は触らない / 聞き返し中は人に渡す / idle は続きを頼む / 終了済みは起動し直す (1 回 1 件)。
   //    歯止めは PR と同じ (同じ段・同じ commit には再送しない / 3 回まで / 1 日変化なし・「人に残した」は要確認)。文面の方針が無ければこの段は動かさない
   if (dry || stalledInstr.trim()) {
-    const acted = new Set([R.merged, R.sent, R.held, R.holding, R.skipped, R.errors, R.blocked, R.gated, R.adopted].flat().map(x => x.id));
+    const acted = new Set([R.merged, R.sent, R.held, R.holding, R.skipped, R.errors, R.blocked, R.gated, R.adopted, R.waiting].flat().map(x => x.id));
     const factsOf = new Map(facts.map(x => [x.t.id, x.prs]));
     let nudged = 0;
     for (const t of e.tasks.filter(t => t.type === 'work' && t.status === 'running' && !acted.has(t.id))) {
@@ -2486,9 +2592,10 @@ async function cmdCollect(args) {
   if (errSig) state._errors = { sig: errSig }; else delete state._errors;
   if (!dry) writeJsonAtomic(collectStateFile(), state);
   const d = new Date();
-  const parts = [['merge 済み', R.merged], ['ready にした', R.promoted], ['引き取った', R.adopted], ['解消', R.resolved], ['依頼', R.sent], ['要確認へ', R.held], ['見送り', R.skipped], ['エラー', R.errors], ['未 merge で close', R.closed_unmerged]]
+  const parts = [['merge 済み', R.merged], ['ready にした', R.promoted], ['引き取った', R.adopted], ['解消', R.resolved], ['依頼', R.sent], ['要確認へ', R.held], ['見送り', R.skipped], ['様子見', R.waiting], ['エラー', R.errors], ['未 merge で close', R.closed_unmerged]]
     .filter(([, v]) => v.length).map(([k, v]) => `${k} ${v.length} 件`);
-  const L = [`[${p2(d.getMonth() + 1)}/${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}]${dry ? ' (dry-run)' : ''} ${parts.length ? parts.join('、') : '対象なし'}${R.holding.length ? ` (要確認 ${R.holding.length} 件は据え置き)` : ''}`];
+  const rest = [...(R.holding.length ? [`要確認 ${R.holding.length} 件は据え置き`] : []), ...(R.gated.length ? [`保留中 ${R.gated.length} 件`] : [])];
+  const L = [`[${p2(d.getMonth() + 1)}/${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}]${dry ? ' (dry-run)' : ''} ${parts.length ? parts.join('、') : '対象なし'}${rest.length ? ` (${rest.join('、')})` : ''}`];
   // 明細は動いたものだけ出す (何も無い回は 1 行で終わる)。据え置きの要確認は件数だけ (一覧は --holds)。1 件 = 見出し行 + 残件の行
   const item = (x, note) => {
     L.push(`  ${x.id}${x.title ? ` ${x.title}` : ''}${note ? ` — ${note}` : ''}`);
@@ -2499,9 +2606,10 @@ async function cmdCollect(args) {
   section('エラー (点検・依頼ができなかった)', R.errors, x => x.error);
   section('要確認へ移した (人が見る)', R.held, x => x.reason);
   section('ready にした (基準を満たした draft)', R.promoted, () => '');
-  section('引き取った (タスクの無い draft)', R.adopted, () => '');
+  section('引き取った (タスクの無い PR)', R.adopted, () => '');
   section('依頼した', R.sent, x => `${x.via}、${x.count} 回目`);
   section('見送った (次回また試す)', R.skipped, x => x.reason);
+  section('様子見 (今回は触らない)', R.waiting, x => x.reason);
   section('解消した', R.resolved, () => '');
   section('merge 済み (done にする)', R.merged, () => '');
   section('未 merge で close された', R.closed_unmerged, () => '');
@@ -3167,6 +3275,7 @@ async function main(argv) {
     case 'brief': cmdBrief(a0); break;
     case 'prs': await cmdPrs(a); break;
     case 'dispatch': await cmdDispatch(a); break;
+    case 'limit-release': cmdLimitRelease(a); break;
     case 'stage': await cmdStage(a); break;
     case 'send': cmdSend(a); break;
     case 'collect': await cmdCollect(a); break;

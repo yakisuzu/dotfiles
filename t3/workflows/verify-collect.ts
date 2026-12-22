@@ -1,14 +1,15 @@
-// 確かめる (回収): 止まったものを拾う。基準を満たした draft を ready にし、ready の PR の残件と、枠の中 (起動済みで PR が ready になる前) で止まっている作業を担当 session に戻す。タスクの無い draft は引き取って起動する。戻せないものは人に通知し、残っている間は 1 日 1 回思い出させる
+// 確かめる (回収): 止まったものを拾う。基準を満たした draft を ready にし、ready の PR の残件と、枠の中 (起動済みで PR が ready になる前) で止まっている作業を担当 session に戻す。タスクの無い自分の PR (止まっている draft と、残件のある ready) は引き取って起動する。戻せないものは人に通知し、残っている間は 1 日 1 回思い出させる
 // 残件の数え方・歯止め・届け方は `claude-task collect` が決める。merge 済みのタスクは、下の「確かめる-片付け」を始めて閉じる (workflow は file をまたいで呼べないので同じ file に置く)
-import { cli, headline, workHours } from "./_lib.ts";
+import { cli, headline, limitReleased, workHours } from "./_lib.ts";
 
-// 回収: タスクに紐づく ready の PR に残件 (CI の失敗、未解決の review thread) があれば、担当 session に次の方針で対応を頼む
+// 回収: ready の PR に残件 (CI の失敗、未解決の review thread、conflict、評価報告の指摘) があれば、担当 session に次の方針で対応を頼む
 const collectInstructions = `
 この依頼はユーザーが事前に承認済みなので、承認を待たずに対応してください。
 PR の目的の範囲内で確かめられる指摘と CI の失敗は、直して検証し、1 回の push にまとめ、thread に返信します。
 別の自動処理が人に引き渡した項目があれば、引き渡しのコメントを読み、この環境で確かめられるもの (テストの実行など、向こうの環境で検証できなかったもの) を直します。
+評価報告に important・nit・UT 追加候補が残っていれば、0 件になるまで直して再評価します。conflict は base branch を merge commit で取り込んで解消します。
 仕様・設計の判断が要る / PR の目的の外に広がる / 外との契約が変わる / 確かめる手段が無い指摘は、直さずに thread へ理由と決めてほしい点を返信して残します。
-force push・merge・draft と ready の切り替えはしません。
+PR は ready のまま直します (draft に戻さない)。force push と PR の merge はしません。
 `;
 
 // 枠の中で止まっている作業 (起動済みなのに PR が ready になっていない) の担当 session に、次の方針で続きを頼む。完走に使う skill は CLI が repo ごとに足す
@@ -40,7 +41,6 @@ const whatToDo = (h: typeof Held.Type) =>
   : h.reason.includes("変化なし") ? "依頼から 1 日たっても PR が動いていません。担当 session が止まっていないか見ます"
   : h.reason.includes("ready にならず") ? "繰り返し頼んでも ready になりません。session を見て、進めるか畳むか決めます"
   : h.reason.includes("回依頼しても") ? "3 回頼んでも残件が消えません。session では直せない可能性があります"
-  : h.reason.startsWith("引き渡し済み") ? "対応するタスクがありません。直すならタスクを積みます"
   : h.reason.includes("聞き返し中") ? "担当 session が質問で止まっています。session で答えます"
   : h.reason.startsWith("session 終了") ? "repo が見つからず session を起動できません。タスクの dir を確かめます"
   : "repo ごとの点検が、人の確認が要ると判断しました";
@@ -78,9 +78,9 @@ const Report = Schema.Struct({
 
 export const collect = T3.workflow(
   "確かめる-回収",
-  { version: 6, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
+  { version: 8, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
-    if (!workHours()) return yield* T3.skip("平日 9〜23 時以外は動かさない");
+    if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
     const out = yield* cli("claude-task collect", 'claude-task collect --json --instructions "$INSTRUCTIONS" --stalled-instructions "$STALLED" --away-instructions "$AWAY"',
       { INSTRUCTIONS: collectInstructions, STALLED: stalledInstructions, AWAY: awayInstructions });
     const r = Schema.decodeUnknownSync(Report)(JSON.parse(out));

@@ -22,5 +22,8 @@ export const cli = (name: string, cmd: string, env: Record<string, string> = {})
 // 定期実行を動かす時間帯: 平日の from 時〜23 時台
 export const workHours = (from = 9) => { const d = new Date(); return d.getDay() >= 1 && d.getDay() <= 5 && d.getHours() >= from && d.getHours() <= 23; };
 
+// 限定解除 (claude-task limit-release) が有効か。有効な間は、解放と回収を時間帯に関係なく動かす
+export const limitReleased = () => Effect.map(cli("限定解除か確かめる", "claude-task limit-release"), (t) => t.startsWith("限定解除"));
+
 // 出力の 1 行目から時刻の印を除く (実行の一覧に出す見出し用)
 export const headline = (text: string) => text.split("\n")[0]?.replace(/^\[[^\]]*\]\s*/, "") || "出力なし";
