@@ -111,8 +111,8 @@
 | 消化する: 人が選んで着手 | `/hadou <番号>` |
 | 消化する: 調べて結論で閉じる | 種別「分析」 |
 | 消化する: 他の人に頼んで待つ | 種別「依頼」と `waiting_on` |
-| 確かめる | `claude-task collect` (workflow「確かめる-回収」。ready の PR のやり残しと、枠の中で止まっている作業を担当に戻す。merge 済みは「確かめる-片付け」が閉じる) |
-| 人に渡す | 要確認に移した回の Mac 通知 (`claude-task notify`。クリックで担当 session へ)、一覧は `claude-task collect --holds`、担当への連絡は `claude-task send`、クラウドのルーチンは workflow「人に渡す-ルーチンの見回り」 |
+| 確かめる | `claude-task collect` (workflow「確かめる-回収」。基準を満たした draft を ready にし、ready の PR のやり残しと、枠の中で止まっている作業を担当に戻す。merge 済みは「確かめる-片付け」が閉じる) |
+| 人に渡す | 要確認に移した回と、残っている間は 1 日 1 回の Mac 通知 (`claude-task notify`。クリックで担当 session へ)、一覧は `claude-task collect --holds`、担当への連絡は `claude-task send`、クラウドのルーチンは workflow「人に渡す-ルーチンの見回り」 |
 
 ## 8. まだ決まった形がない 5 つの課題
 

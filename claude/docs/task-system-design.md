@@ -33,7 +33,7 @@
 - **決定**: 作業タスクの自動起動 (解放) は `claude-task dispatch --launch`、PR の片付けと機械的な残件の差し戻し (回収) は `claude-task collect` が行い、T3 Code の workflow が定期実行する (下の「定期実行は見える場所に置く」)。常駐する秘書 session は置かない。
 - **理由 (session に持たせない)**: session の中の CronCreate は session が生きている間しか回らず 7 日で失効する。会話コンテキストに状態を持たせると compact / 終了で失われる。解放の判断 (枠を数える・並べる・起動する) に LLM は要らないので、CLI が毎回状態を読み直して差分だけ動かす。途中で落ちても次の回が拾う。
 - **ワークフロー基盤を入れない理由**: 状態の正が 2 つになる (タスクファイルと基盤のチェックポイント)。実装やレビューは session の中で起きるので、外側の基盤からは段を強制できない。段を守るのは `claude-task stage` (§5) で足りる。
-- hook から session を自動起動することはしない (挙動が見えにくい)。自動起動の入口は dispatch と、collect の差し戻し (session も thread も無い PR と、枠の中で止まっている作業) に限る。
+- hook から session を自動起動することはしない (挙動が見えにくい)。自動起動の入口は dispatch と、collect の差し戻し (session も thread も無い PR、枠の中で止まっている作業、タスクの無い draft の引き取り) に限る。
 - **PR の残件を数えるのは ready の PR だけ**: draft は作業中で `/work-to-pr` の担当なので、残件 (CI・review thread) は数えない (別の自動処理が人に引き渡した draft だけは扱う)。draft や PR なしで session が止まっている作業は、残件ではなく「枠の中で止まっている」として拾う (下の「定期実行は見える場所に置く」)。開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まない。待ち先 (blocked_by) が未完了のタスクは、merge 済みの片付けだけ行い、残件は数えない (上流の結論で PR の中身が変わりうるので、今の PR を直させない。待つ間は回収の対象外なので要確認にも出さず、前の要確認も捨てる。待ち先が閉じれば次の回から数え直す。日付の決まらない保留を日付ゲートで代用させない)。
 - **回収の判断は担当 session に任せる**: collect が数えるのは CI の fail と未 resolve の review thread (最後が PR 作者の返信なら相手待ちとして数えない) だけで、直すか人に残すかは依頼を受けた session が決め、`claude-task log <id> "回収: 人に残した: ..."` で返す。歯止め (同じ残件に再送しない、1 PR 3 回まで、人に残した・1 日変化なしは要確認) は CLI が持つ。repo 固有の残件・保留の判定と、依頼で使わせる skill は `~/.claude/local.json` の `collect.rules` から注入する (dotfiles には固有名詞を置かない)。
 - **届け方は 1 か所**: タスクの担当 session への連絡は `claude-task send` に寄せる (tmux なら idle のときだけ入力、T3 Code なら thread に送る。実行中・聞き返し中には送らない)。回収も片付けの連絡もここを通す。
@@ -47,6 +47,9 @@
   - 要確認に移した PR は、Mac に通知して実行を終える (`claude-task notify --task`)。workflow の確認 step (質問) は使わない。人が指示する場所は担当 session で、質問は workflow の画面にしか出ず、外から飛ぶリンクも無いため。通知をクリックすると担当 session に移る (T3 の thread か tmux の window。無ければ PR)。
   - 担当 session が終了していて thread も無い PR は、要確認にせず、タスクの repo で T3 の thread を起動して続きを頼む (1 回 1 件)。
   - 枠の中 (起動済みで PR が ready になる前) で止まっている作業も回収が拾う。起動した session が PR を出さずに止まると、枠が埋まったまま解放が止まるため。idle の session には続きを頼み (ゴールは ready。1 回 2 件まで)、終了済みはタスクの dir で起動し直し、聞き返し中は要確認にする (ready の PR の残件でも同じ)。2 日以上動いていなければ、作業 branch の pull と base の merge から始めさせる (rebase と force push はさせない。同じ branch にクラウドの自動修正や人も push するため)。「動いていない日数」は session の記録の最後の発言で数える。
+  - 枠の中の作業は、進んでいる限り (段か commit が変わる限り) 頼み続ける。進まなければ 2 時間以上あけて頼み直し、進まないまま 3 回か通算 10 回で要確認にする。1 回の依頼で直り切らないのが普通で、回数だけで打ち切ると ready の手前に溜まるため。
+  - **基準を満たした draft は回収が ready にする**: CI が通り、conflict と未 resolve の thread が無く、check の `gaps` (評価報告の件数など repo 固有の基準) が空なら `gh pr ready` を実行する。直した session が終わったあとや、クラウドの自動処理が直したあとに、切り替える担当がいなかったため。session が動いている・聞き返し中・要確認の作業と、title が WIP の PR は触らない。check が `gaps` を返さない repo は機械では判定せず、session が切り替える。merge は人が行う。
+  - **タスクの無い自分の draft も対象にする** (`collect.rules` に一致する repo だけ)。基準を満たせば ready にし、1 日触られておらず足りないものがあればタスクにして session を起動する (1 件ずつ)。clone の場所は `collect.root` から引く。
   - 要確認は、残件か commit が変わると自動で外れる。人が外すときは `claude-task collect --release`。
   - 要確認のまま session が閉じられたら、ready になっていない作業は要確認を外して続きを頼む (置き去りにしない)。閉じた、とは tmux の session が終了して thread も無い / thread が対応済み (同じ thread に送る) / thread がアーカイブ済み (T3 の thread を起動し直す) のこと。前の session が人に残した一言は新しい thread に渡す。ready の PR の要確認は閉じても外さない。
   - 起動し直しに回数の上限は置かない (止まったままより、動かし続けて失敗を見せるほうがよい)。代わりに、点検・送信・起動の失敗は見送りに混ぜずエラーとして数え、中身が変わった回だけ Mac に通知する (同じエラーが続く間は鳴らさない)。
@@ -74,7 +77,7 @@
 - **どちらも単機能にする**: 1 つのルーチンは 1 種類の対象を 1 つの skill に渡す。直す・評価する・conflict を解消する、を 1 本に混ぜない。
 - **この棲み分けを守るのはチームで運用する領域**: 共有のルーチンと skill は、別の人が別の頻度・対象で使うので疎結合に保つ。dotfiles (個人の定期実行) は逆に、対象の選び方・数え方・歯止め・依頼文を `claude-task` のコマンド (collect など) にほぼ全部埋め込んでよい。汎用の skill に分けない。session が生きている場所に `claude-task send` で届けられれば、コマンド単独で回るため。
 - **チームの領域とは印でつなぐ**: 共有のルーチンが人に引き渡した PR (ラベルとコメントの印) を、collect が `collect.rules` の `handoff_label` と check で読む。向こうの手順書や skill には手を入れない。向こうの環境で検証できなかった分を、ローカルの session に 1 度渡す。タスクに紐づかない引き渡しは届け先が無いので「要確認」に挙げる。
-- **落としたものは人が拾える**: 要確認に移した回に Mac へ通知する。一覧は `claude-task collect --holds` (理由と日数)。
+- **落としたものは人が拾える**: 要確認に移した回に Mac へ通知し、残ったまま日をまたいだら 1 日 1 回また通知する (クリックで担当 session)。一覧は `claude-task collect --holds` (理由と日数)。
 
 ## 5. 枠と段。小回りは hadou、解放は bankai
 

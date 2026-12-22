@@ -1,4 +1,4 @@
-// 確かめる (回収): 止まったものを拾う。ready の PR の残件と、枠の中 (起動済みで PR が ready になる前) で止まっている作業を担当 session に戻し、戻せないものは人に通知する
+// 確かめる (回収): 止まったものを拾う。基準を満たした draft を ready にし、ready の PR の残件と、枠の中 (起動済みで PR が ready になる前) で止まっている作業を担当 session に戻す。タスクの無い draft は引き取って起動する。戻せないものは人に通知し、残っている間は 1 日 1 回思い出させる
 // 残件の数え方・歯止め・届け方は `claude-task collect` が決める。merge 済みのタスクは、下の「確かめる-片付け」を始めて閉じる (workflow は file をまたいで呼べないので同じ file に置く)
 import { cli, headline, workHours } from "./_lib.ts";
 
@@ -14,7 +14,10 @@ force push・merge・draft と ready の切り替えはしません。
 // 枠の中で止まっている作業 (起動済みなのに PR が ready になっていない) の担当 session に、次の方針で続きを頼む。完走に使う skill は CLI が repo ごとに足す
 const stalledInstructions = `
 この依頼はユーザーが事前に承認済みなので、承認を待たずに進めてください。
-ゴールは PR を ready にすることです。上の進め方に従い、テストと指摘への対応をやり切ってから ready に切り替えます。
+ゴールは PR を ready にすることです。上の進め方に従い、直す → 検証 → push → 再評価を、次がすべてそろうまで繰り返してから ready に切り替えます。
+- 今の head に対する評価報告で、important・nit・UT 追加候補が 0 件 (評価報告の仕組みが無い repo はセルフレビューの指摘が 0 件)
+- CI がすべて成功、conflict なし、未 resolve の thread が 0 件
+1 周で終わらず、残っている限り続けます。CI や再評価の結果は待ってから判断します。ブラウザ未実施と検証不能は ready を止めません (PR 本文に残します)。
 仕様・設計の判断が要る / タスクの目的の外に広がる / 外との契約が変わる / 確かめる手段が無いときは、進めずに止まって人に残します。
 PR の merge と force push はしません。
 `;
@@ -35,7 +38,7 @@ const Held = Schema.Struct({
 const whatToDo = (h: typeof Held.Type) =>
   h.reason.startsWith("人の判断待ち") ? `決めてほしい点: ${h.human || "担当 session の最後の発言を見る"}`
   : h.reason.includes("変化なし") ? "依頼から 1 日たっても PR が動いていません。担当 session が止まっていないか見ます"
-  : h.reason.includes("ready にならず") ? "3 回頼んでも ready になりません。session を見て、進めるか畳むか決めます"
+  : h.reason.includes("ready にならず") ? "繰り返し頼んでも ready になりません。session を見て、進めるか畳むか決めます"
   : h.reason.includes("回依頼しても") ? "3 回頼んでも残件が消えません。session では直せない可能性があります"
   : h.reason.startsWith("引き渡し済み") ? "対応するタスクがありません。直すならタスクを積みます"
   : h.reason.includes("聞き返し中") ? "担当 session が質問で止まっています。session で答えます"
@@ -68,13 +71,14 @@ const Report = Schema.Struct({
   text: Schema.String,
   merged: Schema.Array(Schema.Struct({ ...Item.fields, thread: Schema.String })),
   held: Schema.Array(Held),
+  remind: Schema.Array(Held),
   errors: Schema.Array(Schema.Struct({ id: Schema.String, ref: Schema.String, error: Schema.String })),
   errors_changed: Schema.Boolean,
 });
 
 export const collect = T3.workflow(
   "確かめる-回収",
-  { version: 5, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
+  { version: 6, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours()) return yield* T3.skip("平日 9〜23 時以外は動かさない");
     const out = yield* cli("claude-task collect", 'claude-task collect --json --instructions "$INSTRUCTIONS" --stalled-instructions "$STALLED" --away-instructions "$AWAY"',
@@ -85,10 +89,12 @@ export const collect = T3.workflow(
     const begin = (name: string, run: Effect.Effect<unknown, unknown, unknown>) =>
       T3.step(name, { returns: Schema.String, retry: { times: 0 } }, Effect.as(run, "開始"));
     for (const m of r.merged) yield* begin(`片付けを始める: ${m.id}`, T3.start(cleanup, { id: m.id, title: m.title, thread: m.thread }, { key: `done ${m.id}` }));
-    for (const h of r.held) {
+    // 要確認に移った回と、残ったまま日をまたいだとき (1 日 1 回) に通知する
+    const notices = [...r.held.map((h) => ({ h, head: "要確認" })), ...r.remind.map((h) => ({ h, head: "まだ要確認" }))];
+    for (const { h, head } of notices) {
       const name = `${h.id === "-" ? "タスクなし" : h.id} ${h.title}`;
-      yield* cli(`要確認を通知: ${h.id} ${h.ref}`, 'claude-task notify $TASK "回収: 要確認 ($REASON)" "$MSG" "$URL" && echo 通知した', {
-        TASK: h.id === "-" ? "" : `--task ${h.id}`, REASON: h.reason, MSG: `${name}。${whatToDo(h)}`, URL: h.url,
+      yield* cli(`要確認を通知: ${h.id} ${h.ref}`, 'claude-task notify $TASK "回収: $HEAD ($REASON)" "$MSG" "$URL" && echo 通知した', {
+        TASK: h.id === "-" ? "" : `--task ${h.id}`, HEAD: head, REASON: h.reason, MSG: `${name}。${whatToDo(h)}`, URL: h.url,
       });
     }
     // 点検・依頼・起動の失敗は、中身が変わった回だけ通知する (同じエラーが続く間は鳴らさない。一覧は実行の結果に出る)

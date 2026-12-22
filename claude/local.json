@@ -9,6 +9,7 @@
     "sources": []
   },
   "collect": {
+    "root": "",
     "rules": [],
     "notes": ""
   },
