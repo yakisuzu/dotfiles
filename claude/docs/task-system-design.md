@@ -69,7 +69,7 @@
   | 消化する-解放 | `digest-release.ts` | `claude-task dispatch --launch`。枠に空きがあれば起動する |
   | 確かめる-回収 / 確かめる-片付け | `verify-collect.ts` | `claude-task collect`。残件の差し戻し、要確認の通知、merge 後の片付け |
   | 確かめる-見張り | `verify-lanes.ts` | `claude-task lanes --take`。止まったレーンと定期実行を見つけ、必要なときだけ調整役の agent を起動する。仕組みの不具合は自己修正に積む。PR が ready になったら通知する |
-  | 確かめる-指示の見直し | `verify-instructions.ts` | agent が週に 1 回、この repo の指示 (AGENTS.md・rules・skills・設計文書・定期実行の依頼文) を `organize-config` の review で見直す。意味の変わらない直しは commit まで行い、push と、決まりの意味が変わる案は人に渡す |
+  | 確かめる-指示の見直し | `verify-instructions.ts` | agent が週に 1 回、この repo の指示 (AGENTS.md・rules・skills・設計文書・定期実行の依頼文) を `organize-config` の review で見直す。直しは別の agent・別のモデルが、修正前と修正後を同じ場面で試し比べて監査し、悪くなった所は戻す (直した本人は、削った文が効いていたことに気づけないため)。push と、決まりの意味が変わる案は人に渡す |
   | 人に渡す-ルーチンの見回り | `handoff-routine-watch.ts` | agent がクラウドのルーチンの最新結果を見て、失敗と確認待機だけ通知する。頼む文面は定義に書き、結果を置くページと除外するルーチンは `routineWatch` で注入する |
   | 人に渡す-PR 一覧 | `handoff-pr-board.ts` | `claude-pr-board`。自分の ready の PR を「次にすること」で分けてページ (`t3/pages/status-board.html`) に出し、マージ候補とマージ前の確認が増えたら通知する。検索条件とページは `prBoard` で注入する |
 
