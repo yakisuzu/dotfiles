@@ -1,5 +1,5 @@
 // 確かめる (回収): 止まったものを拾う。基準を満たした draft を ready にし、ready の PR の残件と、枠の中 (起動済みで PR が ready になる前) で止まっている作業を担当 session に戻す。タスクの無い自分の PR (止まっている draft と、残件のある ready) は引き取って起動する。戻せないものは人に通知し、残っている間は 1 日 1 回思い出させる
-// 残件の数え方・歯止め・届け方は `claude-task collect` が決める。merge 済みのタスクは、下の「確かめる-片付け」を始めて閉じる (workflow は file をまたいで呼べないので同じ file に置く)
+// 残件の数え方・歯止め・届け方は `claude-task collect` が決める。merge 済みのタスクは、下の「確かめる-片付け」を始めて残を issue にし、閉じる (workflow は file をまたいで呼べないので同じ file に置く)
 import { cli, headline, limitReleased, workHours } from "./_lib.ts";
 
 // 回収: ready の PR に残件 (CI の失敗、未解決の review thread、conflict、評価報告の指摘) があれば、担当 session に次の方針で対応を頼む
@@ -45,24 +45,44 @@ const whatToDo = (h: typeof Held.Type) =>
   : h.reason.startsWith("session 終了") ? "repo が見つからず session を起動できません。タスクの dir を確かめます"
   : "repo ごとの点検が、人の確認が要ると判断しました";
 
-// 片付け: タスクの PR がすべて merge 済みになったら done にし、担当 session に次を伝える (返事は待たない)。
-// done にするのは workflow で、session や thread を閉じることとは切り離す (thread は途中で閉じることがあり、閉じても done を意味しない)
-const doneNotice = (id: string) => `
-回収 (workflow) からの連絡です。${id} の PR がすべて merge 済みなので、タスクを done にしました (branch と worktree の片付けを含む)。
-残す結論・知見があれば plan か issue / PR に書いてください。worktree 内にいれば本体に戻ります (ExitWorktree、action: keep)。
-ほかに作業は要りません。返事も不要です。
-`;
+// 片付け: タスクの PR がすべて merge 済みになったら、担当 thread に残を issue にさせて閉じ (settle)、タスクを done にする (branch と worktree も消える)。
+// 残は担当 thread の文脈にしか無いことがあるので、新しい agent ではなく担当 thread に頼む。thread に連絡すると settle が外れるので、同じ依頼の中で閉じさせる
+const closeBrief = (id: string) => `
+回収 (workflow) からの依頼です。${id} の PR がすべて merge されました。この依頼はユーザーが事前に承認済みなので、確認を挟まずに片付けてください。
 
-// 片付け: merge 済みのタスクを done にする。担当 session には伝えるだけで、頼まない (届かなくても done は進める)
+1. 残を洗い出す。この thread での報告、PR の本文、review thread を見て、「別 issue・別 PR でやる」「今回は対象外」としたもの、merge 後にやる必要があるものを挙げます。
+   すでに issue・PR・タスクがあるもの、誰かが動く必要の無いもの (試していないことの記録など)、いま思いついた改善案は残に数えません。
+2. 残があれば、1 件ずつ issue にする。同じ内容の issue が無いかを先に探し、あればそれを使います。書き方と置き場所は、その repo の issue の規約 (skill) に従い、元の PR へのリンクを入れます。
+   自動で着手させる label は付けません。残が無ければ何も作りません。
+3. worktree 内にいれば本体に戻る (ExitWorktree、action: keep)。
+4. この thread を settle する (t3_thread_organize の settle)。別の未完了のタスクもこの thread が担当しているときは settle しません。
+
+コードの変更と、タスクの done・branch と worktree の削除はしません (done と削除はこのあと workflow が行います)。
+結果には、作った・見つけた issue と、settle したか (しなかったなら理由) を入れてください。
+`;
+const Closed = Schema.Struct({
+  issues: Schema.Array(Schema.Struct({ url: Schema.String, title: Schema.String, created: Schema.Boolean })),
+  settled: Schema.Boolean,
+  note: Schema.String,
+});
+
 export const cleanup = T3.workflow(
   "確かめる-片付け",
-  { version: 2, payload: Schema.Struct({ id: Schema.String, title: Schema.String, thread: Schema.String }), triggers: [] },
+  { version: 3, payload: Schema.Struct({ id: Schema.String, title: Schema.String, thread: Schema.String }), triggers: [], concurrency: 3 }, // まとめて merge されても、session を一斉に起こさない
   (p) => Effect.gen(function* () {
     yield* T3.title(`片付け: ${p.id} ${p.title}`);
-    // done でタスクが消えると届け先を引けなくなるので、先に伝える (実行中・聞き返し中・届け先なしは見送る)
-    const told = yield* cli("担当 session に伝える", 'claude-task brief "$ID" >/dev/null 2>&1 || { echo "done 済み"; exit 0; }; printf %s "$MSG" | claude-task send "$ID" -- - >/dev/null 2>&1 && echo "伝えた" || echo "伝えていない (届け先なし・実行中など)"', { ID: p.id, MSG: doneNotice(p.id) });
+    // 失敗しても run を止めず、done まで進める (残を確かめられなかったことは人に知らせる)
+    const r = p.thread
+      ? yield* T3.agent.try("残を issue にして thread を閉じる", { thread: { threadId: p.thread }, brief: closeBrief(p.id), returns: Closed, timeout: "30 minutes" })
+      : { outcome: "failed" as const, reason: "担当 thread が無い" };
     const left = yield* cli("done にする", 'claude-task brief "$ID" >/dev/null 2>&1 && claude-task done "$ID" "PR merged" || echo "done 済み"', { ID: p.id });
-    return `${told}\n${left}`;
+    if (r.outcome !== "done") {
+      yield* cli("残を確かめられなかったと通知", 'claude-task notify "片付け: 残を確かめられなかった" "$MSG" && echo 通知した', { MSG: `${p.id} ${p.title}。done にはしました。残の issue 化と thread の settle は手で行います (${r.reason})` });
+      return `残を確かめられなかった: ${r.reason}\n${left}`;
+    }
+    const c = r.value;
+    yield* T3.title(`片付け: ${p.id} ${p.title} (残 ${c.issues.length} 件${c.settled ? "" : "、thread は開いたまま"})`);
+    return [...c.issues.map((i) => `${i.created ? "issue を作った" : "既にある issue"}: ${i.title} ${i.url}`), c.settled ? "thread を閉じた" : "thread は開いたまま", c.note, left].filter(Boolean).join("\n");
   }),
 );
 
@@ -106,4 +126,17 @@ export const collect = T3.workflow(
   }),
 );
 
-export default [collect, cleanup];
+// 直しの順番: 回収が列に積んだ ready の PR の直しを、前のものが終わった分だけ届ける (同時に動かす数は claude-task が決める)
+export const drain = T3.workflow(
+  "確かめる-直しの順番",
+  { version: 1, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
+  () => Effect.gen(function* () {
+    if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
+    const out = yield* cli("claude-task collect --drain", "claude-task collect --drain");
+    if (!out.startsWith("依頼")) return yield* T3.skip(out);
+    yield* T3.title(`直しの順番: ${headline(out)}`);
+    return out;
+  }),
+);
+
+export default [collect, cleanup, drain];

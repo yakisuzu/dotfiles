@@ -36,7 +36,11 @@
 - hook から session を自動起動することはしない (挙動が見えにくい)。自動起動の入口は dispatch と、collect の差し戻し (session も thread も無い PR、枠の中で止まっている作業、タスクの無い自分の PR の引き取り) に限る。
 - **PR の残件を数えるのは ready の PR だけ**: draft は作業中で `/work-to-pr` の担当なので、残件 (CI・review thread) は数えない (別の自動処理が人に引き渡した draft だけは扱う)。開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まない。待ち先 (blocked_by) が未完了で、その PR もまだ ready でないタスクは、merge 済みの片付けだけ行い、残件は数えない (上流の結論で PR の中身が変わりうるので、今の PR を直させない。待つ間は回収の対象外なので要確認にも出さず、前の要確認も捨てる。待ち先が閉じれば次の回から数え直す。日付の決まらない保留を日付ゲートで代用させない)。
 - **回収の判断は担当 session に任せる**: collect が数えるのは CI の fail、未 resolve の review thread (最後が PR 作者の返信なら相手待ちとして数えない。bot の thread は待つ相手がいないので resolve まで数える)、conflict、check の `gaps` (評価報告の件数など。報告が無いものも、CI が終わっていれば数える) で、直すか人に残すかは依頼を受けた session が決め、`claude-task log <id> "回収: 人に残した: ..."` で返す。歯止め (同じ残件に再送しない、1 PR 3 回まで、人に残した・1 日変化なしは要確認) は CLI が持つ。repo 固有の残件・保留の判定と、依頼で使わせる skill は `~/.claude/local.json` の `collect.rules` から注入する (dotfiles には固有名詞を置かない)。
-- **届け方は 1 か所**: タスクの担当 session への連絡は `claude-task send` に寄せる (tmux なら idle のときだけ入力、T3 Code なら thread に送る。実行中・聞き返し中には送らない)。回収も片付けの連絡もここを通す。
+- **直しの依頼は順番待ちの列を通す**: ready の PR は枠に数えないので、まとめて merge して base が動くと、残った PR すべてに一度に残件が出る。全部に届けると session とビルドが一斉に動いてマシンのメモリを使い切るため、列に積んで同時に 3 件まで届け、空いた分を 5 分ごとに流す。merge 後の片付けも同時に 3 件までにする。
+- **マシンが固まりかけたら起動を止める**: load・swap・ディスクの空きが限度を越えている間は、新しい作業の起動と直しの依頼を止め、見張りが人に知らせる (続く間は 1 時間に 1 回)。数の上限だけでは 1 件ごとの重さの違いを吸収できないため。動いているものは止めず (途中の作業を失う)、復旧の作業だけは起動する。
+- **停止の検知とリマインドは thread を起点にする**: 見張りは、枠の中の作業に加えて、T3 の開いている thread すべてを見る。エラー・動かないものは調整役が復旧し、返事待ちは人に知らせる (1 日 1 回)。タスクを起点にすると、ready になった後の直し、分析、タスクの無い thread の停止に誰も気づかない。人が中断した thread と settle した thread は、止める意思があるとみなして触らない。
+- **作業以外のタスクは、人にまとめて知らせる**: 分析・依頼・epic は自動で起動しないので、放置されても誰も気づかない。保留の期限が来たもの、待ち先が終わったもの、止まったままの分析、子が終わった epic を 1 日 1 回、1 通で知らせる。1 件ずつ鳴らすと、見なくなる。
+- **届け方は 1 か所**: タスクの担当 session への連絡は `claude-task send` に寄せる (tmux なら idle のときだけ入力、T3 Code なら thread に送る。実行中・聞き返し中には送らない)。回収はここを通す。片付けだけは結果 (作った issue) を受け取るので、workflow の agent step で担当 thread に続きを頼む。
 
 ### 定期実行は見える場所に置く
 
@@ -59,7 +63,7 @@
   - 要確認は、残件か commit が変わると自動で外れる。人が外すときは `claude-task collect --release`。
   - 要確認のまま session が閉じられたら、ready になっていない作業は要確認を外して続きを頼む (置き去りにしない)。閉じた、とは tmux の session が終了して thread も無い / thread が対応済み (同じ thread に送る) / thread がアーカイブ済み (T3 の thread を起動し直す) のこと。前の session が人に残した一言は新しい thread に渡す。ready の PR の要確認は閉じても外さない。
   - 起動し直しに回数の上限は置かない (止まったままより、動かし続けて失敗を見せるほうがよい)。代わりに、点検・送信・起動の失敗は見送りに混ぜずエラーとして数え、中身が変わった回だけ Mac に通知する (同じエラーが続く間は鳴らさない)。
-  - PR がすべて merge 済みのタスクは、workflow が `claude-task done` で閉じ、担当 session には `claude-task send` で伝えるだけにする (届かなくても done は進める)。session や thread を閉じることと done は切り離す。thread は途中で閉じることがあり、閉じても done を意味しない。done と判定するのは PR がすべて merge 済みのときだけ。片付けは回収とは別の workflow にし、同じタスクには 1 回だけ始める。
+  - PR がすべて merge 済みのタスクは、workflow が担当 thread に残の issue 化と settle を頼み、そのあと `claude-task done` で閉じる。残は担当 thread の文脈にしか無いことがあるので、ここで issue にしないと失われる。settle を同じ依頼に含めるのは、thread に連絡すると settle が外れるため。頼めなくても done は進め、残を確かめられなかったことを人に知らせる。thread は途中で閉じることがあり、閉じても done を意味しない。done と判定するのは PR がすべて merge 済みのときだけ。片付けは回収とは別の workflow にし、同じタスクには 1 回だけ始める。
 - **名前は一周の中の位置で付ける**: workflow の名前は「<場面>-<目的>」にする (場面は `task-cycle-design.md` の 積む / 消化する / 確かめる / 人に渡す)。T3 の画面で、どの位置の定期実行かが名前で分かる。道具の名前 (`claude-task`) は入れない。
 - **目的ごとにファイルを分ける**: ファイル名も「<場面>-<目的>.ts」にする。共有する部品は `_lib.ts` に置く。別の workflow から始める workflow (回収が始める片付け) だけは、file をまたいで呼べないので同じ file に置く。
 
@@ -67,7 +71,8 @@
   |---|---|---|
   | 積む-見つけて積む | `stack-find.ts` | `claude-task intake --add`。入口 (`intake.sources`) を見て、着手できる issue をタスクに積む。起動可能なタスクが上限 (`intake.max`、既定 50) に達していれば積まない (消化が詰まっている間に積みすぎないため)。人が積む分に上限は無い |
   | 消化する-解放 | `digest-release.ts` | `claude-task dispatch --launch`。枠に空きがあれば起動する |
-  | 確かめる-回収 / 確かめる-片付け | `verify-collect.ts` | `claude-task collect`。残件の差し戻し、要確認の通知、merge 後の片付け |
+  | 人に渡す-止まっているタスク | `handoff-tasks.ts` | `claude-task remind`。作業以外のタスクの放置を 1 日 1 回知らせる |
+  | 確かめる-回収 / 確かめる-片付け / 確かめる-直しの順番 | `verify-collect.ts` | `claude-task collect`。残件の差し戻し、要確認の通知、merge 後の片付け |
   | 確かめる-見張り | `verify-lanes.ts` | `claude-task lanes --take`。止まったレーンと定期実行を見つけ、必要なときだけ調整役の agent を起動する。仕組みの不具合は自己修正に積む。PR が ready になったら通知する |
   | 確かめる-指示の見直し | `verify-instructions.ts` | agent が週に 1 回、この repo の指示 (AGENTS.md・rules・skills・設計文書・定期実行の依頼文) を `organize-config` の review で見直す。直しは別の agent・別のモデルが、修正前と修正後を同じ場面で試し比べて監査し、悪くなった所は戻す (直した本人は、削った文が効いていたことに気づけないため)。push と、決まりの意味が変わる案は人に渡す |
   | 人に渡す-ルーチンの見回り | `handoff-routine-watch.ts` | agent がクラウドのルーチンの最新結果を見て、失敗と確認待機だけ通知する。頼む文面は定義に書き、結果を置くページと除外するルーチンは `routineWatch` で注入する |
@@ -157,7 +162,7 @@
 - **掃除処理との両立**: `init-session.sh` は未変更の `worktree-*` を自動削除するため、並列起動では「EnterWorktree した直後の、まだ未変更の worktree」を別 session の SessionStart が消しうる。生きている session (registry の pid が生存) の cwd が中にある worktree は削除対象から外す。registry の cwd は EnterWorktree 後の worktree パスに追従する。
 - **repo ルートの解決**: 通常 repo / worktree は git-common-dir (`<repo>/.git`) の親。submodule は common dir の `core.worktree` から本体側のチェックアウト位置を引く (toplevel を使うと submodule 内 worktree で worktree 自身を返す)。
 - EnterWorktree は origin の default branch を基点にするため、local の未 push commit は worktree に含まれない。
-- **完了時の片付け**: `claude-task done` / `drop` はタスクの repo ルートで `delete_git_merged_branch.sh` を実行し、merge 済み branch とその worktree を消す。片付けを session の記憶に頼らず done に結びつけることで、担当 session が done し忘れて閉じても、後で bankai やユーザーが done した時点で片付く。呼び出し元の cwd が worktree 内のときは自分の cwd を消さないよう実行せず、`ExitWorktree` (keep) で抜けてからの実行を案内する。merge 判定は `git branch --merged` のため、squash merge された branch は対象外 (残る)。
+- **完了時の片付け**: `claude-task done` / `drop` はタスクの repo ルートで `delete_git_merged_branch.sh` を実行し、merge 済み branch とその worktree を消す。片付けを session の記憶に頼らず done に結びつけることで、担当 session が done し忘れて閉じても、後で bankai やユーザーが done した時点で片付く。呼び出し元の cwd が worktree 内のときは自分の cwd を消さないよう実行せず、`ExitWorktree` (keep) で抜けてからの実行を案内する。merge 判定は `git branch --merged` に加えて、自分の merge 済み PR の head との突き合わせで行う (前者は手元の本体の branch が基準で、本体が古いときと squash merge のときに漏れるため)。
 
 ## 9. 種別 (type) と epic
 
