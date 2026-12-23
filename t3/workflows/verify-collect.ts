@@ -7,7 +7,7 @@ const collectInstructions = `
 この依頼はユーザーが事前に承認済みなので、承認を待たずに対応してください。
 PR の目的の範囲内で確かめられる指摘と CI の失敗は、直して検証し、1 回の push にまとめ、thread に返信します。
 別の自動処理が人に引き渡した項目があれば、引き渡しのコメントを読み、この環境で確かめられるもの (テストの実行など、向こうの環境で検証できなかったもの) を直します。
-評価報告に important・nit・UT 追加候補が残っていれば、0 件になるまで直して再評価します。conflict は base branch を merge commit で取り込んで解消します。
+評価報告が無ければ、repo の評価の skill をこの環境で実行して今の head の報告を付けます。報告に important・nit・UT 追加候補が残っていれば、0 件になるまで直して再評価します。CI に評価の workflow が無い repo でも、skill をこの環境で実行すれば PR に報告を付けられます (session で skill が有効でなければ、skill の本文を読んで同じ手順で行う)。実行してみて付けられなかったときだけ、その理由を人に残します。conflict は base branch を merge commit で取り込んで解消します。
 仕様・設計の判断が要る / PR の目的の外に広がる / 外との契約が変わる / 確かめる手段が無い指摘は、直さずに thread へ理由と決めてほしい点を返信して残します。
 PR は ready のまま直します (draft に戻さない)。force push と PR の merge はしません。
 `;
@@ -78,7 +78,7 @@ const Report = Schema.Struct({
 
 export const collect = T3.workflow(
   "確かめる-回収",
-  { version: 8, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
+  { version: 10, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
     const out = yield* cli("claude-task collect", 'claude-task collect --json --instructions "$INSTRUCTIONS" --stalled-instructions "$STALLED" --away-instructions "$AWAY"',

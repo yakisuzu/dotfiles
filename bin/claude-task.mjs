@@ -112,31 +112,34 @@
 //                                    (PR なし・draft・PR を読めない = 枠の中。全 PR が draft でなければ枠を出る)。session の生死は問わない。
 //                                    日付ゲート中 (開始待ち / 保留中) のタスクは枠に数えない。
 //                                    優先度 1 (復旧) は枠に数えず、起動可能なものを件数の制限なしですべて起動する。
+//                                    待ち先 (blocked_by) の作業の PR がすべて ready か merge 済みなら、待ち先が閉じていなくても起動可能とみなす。
 //                                    候補は起動可能な作業だけ (分析・依頼・epic は自動起動しない。親 epic が開始待ちの子も外す)。
 //                                    並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順
-//                                    --launch で候補が枠の空きに足りなければ、入口 (intake) から足りない数だけ積んで起動する (補充)
+//                                    --launch で候補が枠の空きに足りなければ、入口 (intake) から足りない数だけ積んで起動する (補充)。入口も空なら「尽きた」と理由を出す
 //   claude-task limit-release [on [--dirs D1,D2] [--skip T-1,T-2] [--slots N] [--until YYYY-MM-DDTHH:MM] | off]
 //                                    限定解除。有効な間、dispatch (定期実行も含む) は人の確認待ちの作業を枠に数えず、次の作業を起動する。
 //                                    確認待ち = 聞き返し中 / 「回収: 人に残した」で止まっている / repo ごとの点検が人の確認に回したもの (session が動いている間は枠に数える)。
+//                                    担当 thread の続きが 30 分以上先に予約されている作業 (夜間の実走など) も、時刻が近づくまで枠に数えない。
 //                                    頼んでも進まないだけのもの (利用上限で落ちたなど) は確認待ちにせず、枠に残す (止まった作業の代わりを起動し続けないため)。
 //                                    有効な間は、定期実行の解放と回収が夜間・休日も動く。担当 session には確認を挟まない自走の指示を渡し (brief と回収の依頼文)、
 //                                    要確認の通知は止める (通常に戻った最初の回収でまとめて知らせる)。
-//                                    --dirs は枠・候補・補充をタスクの dir の部分一致で絞る。--skip は候補から外すタスク。--slots は枠の数。
+//                                    --dirs は枠・候補・補充をタスクの dir の部分一致で絞る。--skip は候補から外すタスク。--slots は枠の数 (既定 5。通常は 3)。
 //                                    --until の既定は 24 時間後。過ぎれば自動で通常に戻る。引数なしで現在の状態を表示
 //   claude-task lanes [--take | --ack]
 //                                    レーン (枠の中の作業) の点検。引数なしは今の状態と、手が要るものを出す: 動いていない (20 分以上。CI 待ちは 60 分以上)・session 終了・
-//                                    利用上限などの API エラー・枠が空いたまま・定期実行 (T3 の workflow) の失敗。人の答え待ちは含めない。
+//                                    利用上限などの API エラー・枠が空いたまま・定期実行 (T3 の workflow) の失敗。作業が尽きたときは人に 1 回通知する。人の答え待ちは含めない。
 //                                    --take は定期実行「確かめる-見張り」用。前回からの変化を JSON で渡す (handle: 調整役の agent に頼むもの、notices: 人への通知)。
 //                                    handle は --ack まで残り、30 分以上 ack が無ければ渡し直す。調整役を動かす project は local.json の lanes.project
-//   claude-task repair <title> -- <症状・証拠・再現手順>
+//   claude-task repair [--new | --again T-n] <title> -- <症状・証拠・再現手順>
 //                                    仕組み (claude-task・定期実行・skill) の不具合を、自己修正の復旧タスク (優先度 1) として積む。見張りの調整役が使う。
 //                                    優先度 1 なので枠に関係なくすぐ起動する (枠が詰まる不具合でも始められる)。限定解除の範囲にも左右されない。
-//                                    同じ title の復旧が残っていれば積まない。24 時間に 3 件まで (超えたら終了コード 1。直しきれていないので人に知らせる)
+//                                    直近 30 日の履歴があれば、まず一覧を出して止まる (終了コード 1)。同じ・似た不具合なら --again、違うなら --new を付けて積み直す。
+//                                    同じ不具合の復旧が残っていれば積まない。2 回直しても再発したら、起動せず人の判断待ちで積む。24 時間に 10 件を超えた分は翌日に起動する
 //   claude-task intake [--add] [--json] [--refill N] [--dirs D1,D2]   入口 (local.json の intake.sources) を見て、着手できる issue をタスクに積む。--add なしは見るだけ
 //   claude-task collect --instructions <方針> [--stalled-instructions <方針> [--away-instructions <方針>]] [--json] | --dry-run [--json] | --holds [--json] | --release <owner/repo#N | T-n>
 //                                    PR の片付けと残件の差し戻し (回収)。PR がすべて merge 済みのタスクを done にし (生きている idle の session に完了を伝える)、
-//                                    ready (draft でない) の open な PR ごとに残件 (CI の fail、未 resolve の review thread。最後が PR 作者の返信の thread は数えない。ただし bot の thread は resolve まで数える)、conflict、check の gaps (評価報告の件数など。報告が無いだけなら数えない)) を数えて
-//                                    担当 session に send と同じ届け方で依頼する。開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まない。待ち先 (blocked_by) が未完了のタスクは片付けだけで残件を数えない。session も thread も無ければ head branch の worktree が残る repo で起動する (1 回 1 件)。
+//                                    ready (draft でない) の open な PR ごとに残件 (CI の fail、未 resolve の review thread。最後が PR 作者の返信の thread は数えない。ただし bot の thread は resolve まで数える)、conflict、check の gaps (評価報告の件数など。報告が無いものも、CI が終わっていれば数える)) を数えて
+//                                    担当 session に send と同じ届け方で依頼する。開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まない。待ち先 (blocked_by) の PR がまだ ready でないタスクは片付けだけで残件を数えない。session も thread も無ければ head branch の worktree が残る repo で起動する (1 回 1 件)。
 //                                    --stalled-instructions を渡すと、枠の中 (起動済みで PR が ready になる前) で止まっている作業も拾う: idle の session に続きを頼み (1 回 2 件まで)、
 //                                    終了済みはタスクの dir で起動し直す。2 日以上動いていなければ --away-instructions の文面を先頭に足す。
 //                                    draft が基準 (CI 成功・conflict なし・未 resolve の thread 0・check の gaps が空) を満たせば gh pr ready にする。
@@ -1187,8 +1190,8 @@ const repairPrompt = id => `[${id}] タスク管理の仕組み (この repo の
 1. git status を見る。別の復旧タスクが同時にこの repo を直していることがある。自分が入れていない未コミット変更には触れず、同じファイルなら commit されるのを待つ (15 分たっても残っていれば人に知らせて止まる)。本体に反映する直前に最新を読み直し、差分だけを当てる (古いコピーで全体を上書きしない)
 2. 症状を再現し、原因を確かめてから直す。症状だけを隠さない。直すのはこの不具合だけ。設計は claude/docs/task-system-design.md に従う
 3. 動いている仕組みを壊さない: 直した版はまず scratchpad のコピーで作り、構文チェック (node --check) と、CLAUDE_CONFIG_DIR を隔離したコピーに向けた実行で確かめてから、本体に反映する。workflow は反映後に次の回が成功することまで見る (t3 workflow list)
-4. agents/docs/dotfiles-privacy.md の確認を通し、自分の変更だけを commit して push する (force push はしない)
-5. claude-task notify "自己修正" "<直した不具合と原因を 1 行>" で知らせ、claude-task done ${id} "<commit>" で閉じる
+4. agents/docs/dotfiles-privacy.md の確認を通し、自分の変更だけを commit する。push はしない (限定解除中も同じ。ユーザーが差分を見てから決める)。直し直したときは、自分の未 push の commit だけを 1 つにまとめる (ほかの session の commit は書き換えない)
+5. claude-task notify "自己修正: push の確認待ち" "<直した不具合と原因を 1 行> (commit <hash>)" で知らせ、差分の要点と確かめたことをこの thread の最後に書き、claude-task done ${id} "<commit>" で閉じる
 次は直さずに claude-task notify --task ${id} "自己修正: 判断が要る" "<何を決めてほしいか>" で知らせて止まる: 枠の数・歯止め・権限・確認の取り方などの方針を変えないと直らない / 原因が T3 Code や外部サービス側 / 2 回直しても再発する`;
 
 async function launchSpec(id) {
@@ -1611,7 +1614,13 @@ function selfDriveBrief(id) {
   if (!releasedTask(limitRelease(), readTask(id))) return '';
   return `【限定解除中: 自走】確認や質問で止まらず、自分で決めて進める (他の指示の「聞き返す」「止まって人に残す」より優先)。仕様・設計・interface で方針が割れたら、保守的で後から変えやすい案を選び、選んだ理由と代替案を PR 本文に書く。決めずに人へ残すのは次だけ: 本番への操作、共有データの削除など元に戻せない操作、社外への公開・送信、認証や権限が無く進められないとき。そのときも質問はせず、\`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して終える。merge と force push はしない。`;
 }
-function workRunnerBrief(id) { return runnerBrief(id) + selfDriveBrief(id); }
+// 前提の扱い。前提が merge / production 反映されるまで待たせず、読める実装があれば進めさせる (順序は merge のときに守る)
+const DEPENDS_BRIEF = '【前提がある作業】前提の実装が merge 済み (production や qa に未反映でもよい) か、その PR が ready なら、待たずに着手して PR を ready まで進める。依頼文や issue に「production に出てから着手」とあっても同じ。前提の PR の内容を正として実装し、PR 本文に「前提: <owner>/<repo>#N を先に merge」(反映の順序が要るなら「production に出てから merge」) と書く。同じ repo の未 merge の PR が前提なら、その branch から切って stacked にする。待ってよいのは、前提の PR がまだ無い・draft で内容が固まっていないときと、本番の実データや反映後の計測そのものが作業のとき。';
+function workRunnerBrief(id) {
+  const t = readTask(id);
+  const refs = (t.blocked_by ?? []).filter(b => isFile(taskFile(b))).flatMap(b => words((readTask(b).prs ?? []).map(jqRaw)));
+  return runnerBrief(id) + DEPENDS_BRIEF + (refs.length ? `この作業の前提の PR: ${unique(refs).join(' ')}。` : '') + selfDriveBrief(id);
+}
 function runnerBrief(id) {
   const fallback = '進め方の既定は /work-to-pr (検証 → セルフレビュー → PR 作成 → PR コメント解決 → CI 確認をループで回し、直せるものは直し切って報告する。確認は挟まず、合意が要る場面だけ聞き返す)。';
   let wr;
@@ -1717,7 +1726,8 @@ async function cmdPrs(args) {
 // 親 epic が開始待ちの子は候補から外す (日付ゲートは親から引き継がれないため、ここで止める)。
 // 並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順。優先度は順だけを決める
 // 限定解除 (limit-release) が有効な間は、人の確認待ちの作業を枠から外し、dir で絞った範囲だけを数える・起動する (期限が来れば通常に戻る)
-const DISPATCH_SLOTS = 3;
+const DISPATCH_SLOTS = 3, RELEASE_SLOTS = 5;
+const slotsOf = mode => mode ? mode.slots ?? RELEASE_SLOTS : DISPATCH_SLOTS;
 const limitReleaseFile = () => `${TASKS_DIR}/limit-release.json`;
 function limitRelease() {
   let m;
@@ -1737,14 +1747,32 @@ function humanWait(t, holds) {
     if (st.running) return '';
     if (st.pending > 0) return '聞き返し中';
   }
-  // 人に残したあとに、続きの依頼・段の変更・session の紐付けがあれば、もう止まっていない
-  const last = (t.log ?? []).map(l => ts(l?.msg)).filter(m => /^(回収: 人に残した|send |stage: |link )/.test(m)).at(-1) ?? '';
-  if (last.startsWith(COLLECT_HUMAN)) return '人に残した';
+  // 人に残したあとに、解消・続きの依頼・段の変更・session の紐付けがあれば、もう止まっていない (1 つの PR への依頼とその解消は、ほかの件の確認待ちを消さない)
+  const last = (t.log ?? []).map(l => ts(l?.msg)).filter(m => /^(回収: 人に残した|回収: 解消|send |stage: |link )/.test(m)).at(-1) ?? '';
+  if (openHumans(t).size) return '人に残した';
   return holds.has(t.id) && !last.startsWith('stage: ') ? '要確認' : '';
 }
 // 回収が「人の答えが要る」として要確認に移しているタスク
 function heldIds() {
   try { return new Set(Object.values(readJson(collectStateFile())).filter(v => v?.hold && !HOLD_STUCK.test(v.hold)).map(v => v.id)); } catch { return new Set(); }
+}
+// 待ち先 (blocked_by) のうち、まだ着手を止めるもの。待ち先の作業の PR がすべて ready (draft でない open) か merge 済みなら、
+// 中身は読めるので止めない (merge の順序は PR 本文の「前提」で守る)。PR が無い・draft・読めない・閉じられたものは止める
+async function hardBlockers(tasks) {
+  const seen = new Map();
+  const readable = id => {
+    if (!seen.has(id)) seen.set(id, (async () => {
+      if (!isFile(taskFile(id))) return true;
+      const b = readTask(id), refs = words((b.prs ?? []).map(jqRaw));
+      if (b.type !== 'work' || !refs.length) return false;
+      return (await Promise.all(refs.map(viewPr))).every(p => p.merged === true || (p.state === 'OPEN' && p.draft === false));
+    })());
+    return seen.get(id);
+  };
+  return new Map(await Promise.all(tasks.filter(t => t.blocking.length > 0).map(async t => {
+    const ok = await Promise.all(t.blocking.map(readable));
+    return [t.id, t.blocking.filter((_, i) => !ok[i])];
+  })));
 }
 async function dispatchPlan(slots, mode) {
   const e = await enriched({ repos: 'none' });
@@ -1775,14 +1803,16 @@ async function dispatchPlan(slots, mode) {
   const holds = mode ? heldIds() : new Set();
   const occupying = [], released = [], urgent = [];
   for (const o of inSlot) {
-    const wait = mode ? humanWait(byId.get(o.id), holds) : '';
+    const wait = mode ? humanWait(byId.get(o.id), holds) || (waitingBooked(byId.get(o.id), epochNow(), BOOKED_FREE_SEC) ? BOOKED_WAIT : '') : '';
     if (wait) released.push({ ...o, wait }); else (isUrgent(o) ? urgent : occupying).push(o);
   }
 
   const dependents = id => open.filter(x => (x.blocking ?? []).includes(id)).length;
   const parentGated = t => t.parent !== '' && byId.get(t.parent)?.gate === 'start';
+  const startable = open.filter(t => t.type === 'work' && t.status === 'queued' && t.gate === '' && !parentGated(t) && inScope(t) && (t.repair === true || !skip.has(t.id)));
+  const hard = await hardBlockers(startable);
   const candidates = sortBy(
-    open.filter(t => t.type === 'work' && t.status === 'queued' && t.blocking.length === 0 && t.gate === '' && !parentGated(t) && inScope(t) && (t.repair === true || !skip.has(t.id))),
+    startable.filter(t => !(hard.get(t.id)?.length)),
     t => [t.priority, -dependents(t.id), tnum(t)]);
   const free = Math.max(0, slots - occupying.length);
   const pick = t => ({ ...brief(t), dependents: dependents(t.id) });
@@ -1793,11 +1823,12 @@ async function dispatchPlan(slots, mode) {
     occupying, released,
     picks: normal.slice(0, free).map(pick),
     waiting: normal.length - Math.min(free, normal.length),
+    blocked: startable.length - candidates.length,
   };
 }
 
 const localStamp = sec => { const d = new Date(sec * 1000); return `${ymd(d)}T${p2(d.getHours())}:${p2(d.getMinutes())}`; };
-const modeLine = m => `限定解除 (確認待ちを枠に数えない) · ${localStamp(m.until)} まで · 範囲 ${m.dirs.length ? m.dirs.join(', ') : 'すべて'}${m.slots === null ? '' : ` · 枠 ${m.slots}`}${m.skip.length ? ` · 除外 ${m.skip.join(', ')}` : ''}`;
+const modeLine = m => `限定解除 (確認待ちを枠に数えない) · ${localStamp(m.until)} まで · 範囲 ${m.dirs.length ? m.dirs.join(', ') : 'すべて'} · 枠 ${slotsOf(m)}${m.skip.length ? ` · 除外 ${m.skip.join(', ')}` : ''}`;
 function cmdLimitRelease(args) {
   const op = args[0] ?? '';
   if (op === '') { const m = limitRelease(); out(m ? modeLine(m) : '通常 (限定解除は無効)'); return; }
@@ -1826,9 +1857,26 @@ function cmdLimitRelease(args) {
   out(modeLine(m));
 }
 
+// 持ち主の process が居なくなった lock は取り直す。自分の lock は終了時に消す
+function dispatchLock() {
+  const file = `${TASKS_DIR}/dispatch.lock`;
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.writeFileSync(file, `${process.pid}`, { flag: 'wx' });
+      process.on('exit', () => fs.rmSync(file, { force: true }));
+      return true;
+    } catch { /* 他が持っている */ }
+    let pid = 0;
+    try { pid = Number(fs.readFileSync(file, 'utf8')); } catch { continue; }
+    if (!pid) return false; // 書き込みの途中
+    try { process.kill(pid, 0); return false; } catch (e) { if (e.code === 'EPERM') return false; }
+    fs.rmSync(file, { force: true });
+  }
+  return false;
+}
 async function cmdDispatch(args) {
   const mode = limitRelease();
-  let slots = mode?.slots ?? DISPATCH_SLOTS, launch = false, json = false;
+  let slots = slotsOf(mode), launch = false, json = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--launch') launch = true;
     else if (args[i] === '--json') json = true;
@@ -1838,20 +1886,34 @@ async function cmdDispatch(args) {
       slots = Number(v);
     } else die(`dispatch: 不明な引数 ${args[i]}`);
   }
+  // 解放と見張りの両方が起動するので、同時に走って同じ作業や枠を超える数を起動しないよう、起動は 1 つずつにする
+  if (launch && !dispatchLock()) { out(json ? toJSON({ busy: true }) : '別の解放が起動中 (今回は何もしない)'); return; }
   let plan = await dispatchPlan(slots, mode);
   const refill = [];
+  let starved = '';
   if (launch) {
     // 補充: 起動できる作業が空きに足りなければ、入口から足りない数だけ積んで選び直す。入口が空なら足りないまま進める
     const lack = plan.free - plan.picks.length;
+    let dry = lack > 0, none = [];
     if (lack > 0 && intakeSources().length) {
       const r = run(process.execPath, [SCRIPT, 'intake', '--add', '--json', '--refill', String(lack), ...(mode?.dirs.length ? ['--dirs', mode.dirs.join(',')] : [])]);
       try {
         const o = JSON.parse(r.stdout);
         refill.push(...o.added.map(a => `${a.id} ${a.title} — ${a.url}`), ...o.errors.map(x => `失敗 ${x.source}: ${x.error}`));
+        none = o.none;
+        // 1 件でも積めた・読めない入口があるなら、尽きたとはみなさない (次の回でまた補充する)
+        if (o.added.length || o.errors.length) dry = false;
         if (o.added.length) plan = await dispatchPlan(slots, mode);
-      } catch { refill.push(`失敗: ${chomp(r.stderr) || '入口の出力を読めません'}`); }
+      } catch { dry = false; refill.push(`失敗: ${chomp(r.stderr) || '入口の出力を読めません'}`); }
     }
     plan.refill = refill;
+    if (dry) {
+      const skips = none.map(x => `${x.source} ${x.total} 件${Object.keys(x.skipped).length ? ` (${Object.entries(x.skipped).map(([k, v]) => `${k} ${v}`).join('、')})` : ''}`);
+      starved = `枠 ${plan.used}/${plan.slots}。起動できる作業も補充の候補も無い。確認待ち・予約待ち ${plan.released.length} 件、前提待ち ${plan.blocked} 件、入口: ${skips.join(' / ') || 'なし'}`;
+    }
+    plan.starved = starved;
+    // 見張りが 1 回だけ人に知らせる
+    if (starved) writeJsonAtomic(starvedFile(), { at: epochNow(), msg: starved }); else fs.rmSync(starvedFile(), { force: true });
     // launch は失敗時に終了するため、1 件ずつ別プロセスで呼ぶ (1 件の失敗で残りを止めない)
     const launchOne = p => {
       const r = run(process.execPath, [SCRIPT, 'launch', ts(p.id)]);
@@ -1877,11 +1939,14 @@ async function cmdDispatch(args) {
       L.push(`${line(t)}  — ${res ? (res.error ? `失敗: ${res.error}` : '起動した') : '起動する'}`);
     }
   }
-  if (plan.released.length) {
-    L.push('', '■ 確認待ち (枠から外した。答えれば続きが進む)');
-    for (const t of plan.released) L.push(`${line(t)}  — ${t.wait} · ${t.reason} · 段 ${t.stage}`);
+  for (const [head, ts_] of [
+    ['■ 確認待ち (枠から外した。答えれば続きが進む)', plan.released.filter(t => t.wait !== BOOKED_WAIT)],
+    ['■ 予約待ち (枠から外した。時刻になれば続きが進む)', plan.released.filter(t => t.wait === BOOKED_WAIT)],
+  ]) {
+    if (ts_.length) L.push('', head, ...ts_.map(t => `${line(t)}  — ${t.wait} · ${t.reason} · 段 ${t.stage}`));
   }
   if (refill.length) L.push('', '■ 入口から補充した', ...refill.map(x => `  ${x}`));
+  if (starved) L.push('', `■ 尽きた`, `  ${starved}`);
   L.push('', launch ? '■ 起動した' : '■ 起動する (--launch で実行)');
   if (!plan.picks.length) L.push(plan.free === 0 ? '  (空きなし)' : '  (候補なし)');
   for (const t of plan.picks) {
@@ -1899,6 +1964,12 @@ async function cmdDispatch(args) {
 // 人に知らせるもの (notices) は Mac 通知する。特定の session には頼らない。
 // handle は調整役が終えて --ack するまで残し、落ちたら (利用上限など) 30 分以上あけて次の回に渡し直す。状態は lane-watch.json
 const LANES_IDLE_MIN = 20, LANES_IDLE_CI_MIN = 60, LANES_RETAKE_SEC = 30 * 60;
+// 起動できる作業も補充の候補も尽きた印 (dispatch --launch が書く。解放が止まっていれば古くなるので、25 分より前のものは信じない)
+const STARVED_FRESH_SEC = 25 * 60, STARVED_QUIET_SEC = 6 * 3600;
+const starvedFile = () => `${TASKS_DIR}/starved.json`;
+function starvedNow() {
+  try { const x = readJson(starvedFile()); return epochNow() - x.at <= STARVED_FRESH_SEC ? x.msg : ''; } catch { return ''; }
+}
 const laneWatchFile = () => `${TASKS_DIR}/lane-watch.json`;
 // 定期実行のうち、最新の回が失敗・一時停止しているもの
 function brokenWorkflows() {
@@ -1914,7 +1985,7 @@ function brokenWorkflows() {
 }
 // 前回 (w) からの変化を集める
 async function laneEvents(w, mode) {
-  const p = await dispatchPlan(mode?.slots ?? DISPATCH_SLOTS, mode);
+  const p = await dispatchPlan(slotsOf(mode), mode);
   const nowe = epochNow(), seen = {}, lanes = {}, handle = [], notices = [], holds = heldIds();
   // 同じ印は 1 回だけ拾う。印が消えたら忘れる
   const once = (sig, msg) => { seen[sig] = w.seen[sig] ?? nowe; if (!w.seen[sig]) handle.push(msg); };
@@ -1924,14 +1995,17 @@ async function laneEvents(w, mode) {
     const task = readTask(t.id);
     // 人の答え待ちは調整役に渡さない (通常は回収が人に知らせ、限定解除中は枠から外れている)
     if (humanWait({ ...task, live: t.live }, holds)) continue;
-    const info = {}, away = Math.floor(sessionAwaySec(task, nowe, info) / 60);
+    // thread は 1 回だけ読み、同じ値で判定する (読み直すと、その間に起きた thread を取り違える)
+    const cur = { ...task, live: t.live }, th = threadOf(cur);
+    const info = {}, away = Math.floor(sessionAwaySec(cur, nowe, info, th) / 60);
     const where = `${t.id} ${t.title} — ${t.reason}${t.prs.length ? ` ${t.prs.map(x => x.ref).join(' ')}` : ''} · 段 ${t.stage}`;
     // CI 待ちの session は idle になる (T3 では終了し、PR の見張りだけが残ることもある)。長引いたときだけ拾う
     const base = t.prs.some(x => x.ci === 'pending') ? LANES_IDLE_CI_MIN : LANES_IDLE_MIN;
     if (info.error) once(`error ${t.id} ${info.error}`, `API エラーで止まった: ${where} · ${info.error}`);
-    else if (t.live === 'exited' && !exitedWatching({ ...task, live: t.live })) once(`exited ${t.id}`, `session が終了した: ${where}`);
+    else if (bookedRun(cur)) continue;
+    else if (t.live === 'exited' && !threadCarries(cur, th)) once(`exited ${t.id}`, `session が終了した: ${where}`);
     // 続く間は間隔を倍にして拾い直す
-    else if (away >= base) once(`idle ${t.id} ${Math.floor(Math.log2(away / base))}`, `${away} 分動いていない: ${where}`);
+    else if (away >= base) once(`idle ${t.id} ${Math.floor(Math.log2(away / base))}`, `${away} 分動いていない${t.live === 'exited' && th?.running ? ' (session は終了し、thread は実行中のまま)' : ''}: ${where}`);
   }
   for (const [id, title] of Object.entries(w.lanes)) {
     if (id in lanes || p.released.some(t => t.id === id) || !isFile(taskFile(id))) continue;
@@ -1939,13 +2013,19 @@ async function laneEvents(w, mode) {
     const ready = prs.filter(x => x.state === 'OPEN' && x.draft === false);
     if (ready.length) notices.push({ id, title: 'PR が ready になった', msg: title, url: ready[0].url });
   }
+  // 尽きたら人に 1 回知らせる (続く間と、埋まってもまた 6 時間以内に尽きたときは知らせ直さない)。直せる不具合ではないので調整役には渡さない
+  const starved = p.free > 0 ? starvedNow() : '', told = w.seen.starved ?? 0;
+  if (starved) {
+    seen.starved = nowe;
+    if (nowe - told >= STARVED_QUIET_SEC) notices.push({ id: '', title: '作業が尽きた', msg: starved, url: '' });
+  } else if (nowe - told < STARVED_QUIET_SEC) seen.starved = told;
   // 空きは解放 (10 分ごと) が補充まで含めて埋める。続けて空いているときだけ拾う
-  if (p.free > 0) {
+  if (p.free > 0 && !starved) {
     seen.free = w.seen.free ?? nowe;
     if (nowe - seen.free > 25 * 60) once('free-long', `枠が ${p.free} つ空いたまま (起動可能 ${p.picks.length + p.waiting} 件)。解放か補充が止まっていないか`);
   }
   for (const x of brokenWorkflows()) once(`workflow ${x.run}`, `定期実行が止まった: ${x.name} (${x.status}) ${cpSlice(x.note, 0, 200)} — t3 workflow show ${x.run}`);
-  return { handle, notices, lanes, seen, used: p.used, slots: p.slots };
+  return { handle, notices, lanes, seen, starved, launch: p.picks.length + p.urgent_picks.length, used: p.used, slots: p.slots };
 }
 async function cmdLanes(args) {
   const op = args[0] ?? '';
@@ -1953,7 +2033,7 @@ async function cmdLanes(args) {
   const mode = limitRelease();
   if (op === '') {
     const r = await laneEvents({ lanes: {}, seen: {} }, mode);
-    out([`枠 ${r.used}/${r.slots}${mode ? ` · ${modeLine(mode)}` : ''}`, ...Object.entries(r.lanes).map(([id, t]) => `  ${id}  ${t}`), ...r.handle.map(x => `■ ${x}`)].join('\n'));
+    out([`枠 ${r.used}/${r.slots}${mode ? ` · ${modeLine(mode)}` : ''}`, ...Object.entries(r.lanes).map(([id, t]) => `  ${id}  ${t}`), ...(r.starved ? [`■ 尽きた: ${r.starved}`] : []), ...r.handle.map(x => `■ ${x}`)].join('\n'));
     return;
   }
   let w = { lanes: {}, seen: {}, handle: [], taken_at: 0, mode: false };
@@ -1967,27 +2047,51 @@ async function cmdLanes(args) {
   let project = '';
   try { project = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).lanes?.project ?? ''; } catch { /* 未設定 */ }
   const text = `枠 ${r.used}/${r.slots}${pending.length ? `、手が要る ${pending.length} 件${give ? '' : ' (調整役の結果待ち)'}` : ''}${r.notices.length ? `、通知 ${r.notices.length} 件` : ''}`;
-  out(toJSON({ text, handle: give ? pending : [], notices: r.notices, limit_release: !!mode, project }));
+  out(toJSON({ text, handle: give ? pending : [], notices: r.notices, limit_release: !!mode, project, launch: r.launch }));
 }
 
 // ---------------------------------------------------------------------------
 // repair: 仕組みの不具合を自己修正に積む
 // ---------------------------------------------------------------------------
-const REPAIR_MAX = 3, REPAIR_WINDOW_SEC = 86400;
+// 歯止めは件数ではなく「同じ修正を繰り返していないか」。30 日分の履歴を積む側に見せ、同じ・似た不具合なら --again で前の修正につなげさせる。
+// つながった修正が REPAIR_AGAIN_MAX 件あってもまた起きたら、起動せずに人の判断待ちで積む。件数の上限 (REPAIR_MAX) は暴走への備えで、超えた分は翌日に回す
+const REPAIR_MAX = 10, REPAIR_WINDOW_SEC = 86400, REPAIR_KEEP_SEC = 30 * 86400, REPAIR_AGAIN_MAX = 2;
+const repairsFile = () => `${TASKS_DIR}/repairs.json`;
+function repairHistory() {
+  try { return readJson(repairsFile()).filter(x => epochNow() - x.at < REPAIR_KEEP_SEC); } catch { return []; }
+}
+const repairLine = x => `${x.id} (${localStamp(x.at).slice(5, 10)}${isFile(taskFile(x.id)) ? '、対応中' : x.result ? `、${x.result}` : ''}) ${x.title}`;
 function cmdRepair(args) {
+  let again = '', fresh = false;
+  while (args[0] === '--new' || args[0] === '--again') {
+    if (args[0] === '--new') { fresh = true; args = args.slice(1); } else { again = args[1] ?? ''; args = args.slice(2); }
+  }
+  if (again && fresh) die('repair: --again と --new は同時に指定できません');
   const i = args.indexOf('--');
   const title = (i < 0 ? args : args.slice(0, i)).join(' ').trim(), body = i < 0 ? '' : args.slice(i + 1).join(' ').trim();
   if (!title || !body) die('repair: <title> -- <症状・証拠・再現手順> が必要です');
   const dup = loadTasks().find(t => t.repair === true && t.title === title);
   if (dup) { out(`積まない: 同じ復旧が残っています (${dup.id})`); return; }
-  const file = `${TASKS_DIR}/repairs.json`, nowe = epochNow();
-  let past = [];
-  try { past = readJson(file).filter(x => nowe - x.at < REPAIR_WINDOW_SEC); } catch { /* 初回 */ }
-  if (past.length >= REPAIR_MAX) die(`repair: 24 時間に ${REPAIR_MAX} 件積んでいます (${past.map(x => x.title).join(' / ')})。自己修正では収束していないので、人に知らせてください`);
-  const id = cmdAdd(['--type', 'work', '--dir', SELF_ROOT, '--priority', '1', '--customer', '全体', '--body', body, '--', title], { quiet: true });
+  const nowe = epochNow(), past = repairHistory();
+  const same = past.findLast(x => x.title === title);
+  if (!again && same) again = same.id; // 同じ title なら、指定が無くても再発として扱う
+  if (!again && !fresh && past.length) {
+    die(`repair: まだ積んでいません。直近 30 日の自己修正と照らしてください。\n${past.map(x => `  ${repairLine(x)}`).join('\n')}\n同じ症状・同じ判定や部品の誤り (条件違いを含む) なら --again T-<n>、どれとも原因が違うなら --new を title の前に付けて積み直します`);
+  }
+  const prev = again ? past.find(x => x.id === again) : null;
+  if (again && !prev) die(`repair: ${again} は直近 30 日の自己修正にありません`);
+  const root = prev ? prev.root ?? prev.id : '';
+  const chain = prev ? past.filter(x => (x.root ?? x.id) === root) : [];
+  const doing = chain.find(x => isFile(taskFile(x.id)));
+  if (doing) { out(`積まない: 同じ不具合の復旧が残っています (${doing.id})`); return; }
+  const loop = chain.length >= REPAIR_AGAIN_MAX;
+  const late = !loop && past.filter(x => nowe - x.at < REPAIR_WINDOW_SEC).length >= REPAIR_MAX;
+  const full = chain.length ? `${body}\n\n## 前の修正 (${chain.length} 回直しても、また起きた)\n${chain.map(x => `- ${repairLine(x)}`).join('\n')}\n前の修正の commit を読み、直らなかった (似た形でまた起きた) 理由を先に確かめる。条件を 1 つ足すだけにせず、共通の原因を直す。` : body;
+  const id = cmdAdd(['--type', 'work', '--dir', SELF_ROOT, '--priority', '1', '--customer', '全体', '--body', full,
+    ...(loop ? ['--waiting-on', `人の判断 (${chain.length} 回直しても再発)`] : []), ...(late ? ['--start-on', ymd(new Date(Date.now() + 86400000))] : []), '--', title], { quiet: true });
   updateTask(id, t => { t.repair = true; });
-  writeJsonAtomic(file, [...past, { at: nowe, id, title }]);
-  out(`${id} ${title} (枠に関係なく次の解放が起動する)`);
+  writeJsonAtomic(repairsFile(), [...repairHistory(), { at: nowe, id, title, ...(root ? { root } : {}) }]);
+  out(`${id} ${title} (${loop ? `${chain.length} 回直しても再発しているので起動しない。人に知らせる: ${chain.map(x => x.id).join('、')} を直しても再発` : late ? `24 時間に ${REPAIR_MAX} 件を超えたので、起動は明日` : '枠に関係なく次の解放が起動する'})`);
 }
 
 // ---------------------------------------------------------------------------
@@ -2040,7 +2144,7 @@ function intakeTitle(t) {
   return c.slice(0, cut).join('').trim();
 }
 async function cmdIntake(args) {
-  // --refill N (dispatch の補充が使う): 起動できる作業が尽きているので上限 (intake.max) を見ず、入口をまたいで合計 N 件だけ積む。--dirs は入口の dir で絞る
+  // --refill N (dispatch の補充が使う): 起動できる作業が尽きているので上限 (intake.max) と入口ごとの limit を見ず、入口をまたいで合計 N 件だけ積む。--dirs は入口の dir で絞る
   let add = false, json = false, refill = 0, dirs = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -2060,13 +2164,14 @@ async function cmdIntake(args) {
   try { const m = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).intake?.max; if (Number.isInteger(m) && m >= 0) max = m; } catch { /* 既定のまま */ }
   const e = await enriched({ repos: 'none' });
   let room = refill || max - e.tasks.filter(t => t.status === 'queued' && t.type !== 'epic' && t.blocking.length === 0).length;
-  for (const s of sources) {
+  for (const [i, s] of sources.entries()) {
     if (refill && room <= 0) break;
     const name = s.name || s.repo;
-    const list = ghJson(['issue', 'list', '-R', s.repo, '--state', 'open', '--label', s.label, '--limit', '100', '--json', 'number,title,labels,assignees,createdAt,url']);
+    const list = ghJson(['issue', 'list', '-R', s.repo, '--state', 'open', '--label', s.label, '--limit', '1000', '--json', 'number,title,labels,assignees,createdAt,url']);
     if (list.error) { R.errors.push({ source: name, error: list.error }); continue; }
     if (room <= 0) { R.none.push({ source: name, total: list.value.length, skipped: { [`起動可能が上限 ${max} 件に達している`]: '' } }); continue; }
-    const limit = Math.min(Number.isInteger(s.limit) && s.limit > 0 ? s.limit : 1, room);
+    // 補充は、残りの数を残りの入口で均等に分ける (1 つの入口に偏らせない)
+    const limit = refill ? Math.ceil(room / (sources.length - i)) : Math.min(Number.isInteger(s.limit) && s.limit > 0 ? s.limit : 1, room);
     const skipped = {};
     let n = 0;
     for (const issue of list.value.sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
@@ -2122,22 +2227,47 @@ function threadState(bin, tid) {
   try {
     const th = JSON.parse(r.stdout).thread ?? {};
     return { status: alt(th.status, ''), running: !isNull(th.activeRunId ?? null), pending: Number(th.pendingRequestCount ?? 0), archived: th.archived === true, settled: th.settled === true,
+      moved: Date.parse(th.updatedAt ?? '') / 1000 || 0,
       watching: th.status === 'waiting' && th.archived !== true && (th.pullRequests ?? []).some(p => p?.watching === true && p.state === 'open') };
   } catch (e) { return { error: `t3 thread show の出力を読めません: ${e.message}` }; }
 }
-// 終了した session の待ちが T3 側に残っているか。PR の見張りは T3 が持つので、session のプロセスが終了しても、CI などが動けば thread が起きる。
-// session のプロセスの中の待ち (background の処理) は終了と一緒に失われるので数えない。thread を読めないときは残っていないとみなす
-function exitedWatching(t) {
-  const tid = alt(t.t3_thread_id, ''), bin = t.live === 'exited' && tid !== '' ? t3Bin() : '';
-  return bin !== '' && threadState(bin, tid).watching === true;
+// 動いていないように見える session (idle / 終了) の thread。thread が無い・t3 が無いときは null
+function threadOf(t) {
+  const tid = alt(t.t3_thread_id, ''), bin = ['idle', 'exited'].includes(t.live) && tid !== '' ? t3Bin() : '';
+  return bin !== '' ? threadState(bin, tid) : null;
 }
-function deliver(id, msg, { spawnDir = '', spawnBackend = '', aliveOnly = false, dry = false } = {}) {
+// 終了した session の続きを T3 が持っているか。session のプロセスは待つ間に終了し、起きるときは thread の run が先に始まってから registry に載る。
+// そのため registry だけでは止まったと言えず、thread の実行中の run・PR の見張り (CI などが動けば起きる)・予約 (bookedRun) のどれかがあれば続いているとみなす。
+// run が残ったまま落ちたものは、sessionAwaySec が延び続けるので長引いたときに拾える。
+// session のプロセスの中の待ち (background の処理) は終了と一緒に失われるので数えない。thread を読めないときは続いていないとみなす
+function threadCarries(t, th = threadOf(t)) {
+  return t.live === 'exited' && !!th && !th.error && !th.archived && (th.running || th.watching || bookedRun(t));
+}
+// 担当 thread を起こす予約 (T3 の scheduled task) が残っているか。時刻になれば T3 が thread の続きを起こすので、止まったのではなく待っている。
+// t3 の CLI には予約を読む手段が無いので、T3 の DB を読み取り専用で引く。非公開の形式なので、読めない・形が変わったときは予約なしとみなす (止まったものとして拾う)。
+// 予約の時刻から BOOKED_GRACE_SEC の間は、thread が起きる途中とみなす (見張りも 5 分ごとに動くので、ちょうどの時刻に重なる)
+const BOOKED_GRACE_SEC = 300;
+// 限定解除中に枠から外すのは、次の予約がこれより先のものだけ (短い間隔で起きる作業で枠が出入りしないように)
+const BOOKED_FREE_SEC = 1800, BOOKED_WAIT = '予約した時刻を待っている';
+// ahead を渡すと、いちばん近い予約が ahead 秒より先のときだけ true
+function bookedRun(t, ahead = 0) {
+  const tid = alt(t.t3_thread_id, ''), db = `${env.T3CODE_HOME || `${HOME}/.t3`}/userdata/statev2.sqlite`;
+  if (!['idle', 'exited'].includes(t.live) || tid === '' || !isFile(db)) return false;
+  const since = new Date((epochNow() - BOOKED_GRACE_SEC) * 1000).toISOString();
+  const r = run('sqlite3', ['-readonly', '-cmd', '.timeout 2000', db, `SELECT min(CASE WHEN last_run_at > '${since}' THEN last_run_at ELSE next_run_at END) FROM scheduled_tasks WHERE thread_id = '${tid.replaceAll("'", "''")}' AND thread_mode = 'continue'
+    AND ((enabled = 1 AND next_run_at > '${since}') OR last_run_at > '${since}')`]);
+  const next = Date.parse(chomp(r.stdout)) / 1000;
+  if (r.code !== 0 || !Number.isFinite(next) || (ahead > 0 && next <= epochNow() + ahead)) return false;
+  const bin = t3Bin(), st = bin ? threadState(bin, tid) : { error: 't3 なし' };
+  return !st.error && !st.archived;
+}
+function deliver(id, msg, { spawnDir = '', spawnBackend = '', aliveOnly = false, dry = false, ref = '' } = {}) {
   const t = readTask(id);
   const sid = field(t, 'session_id');
   const s = sid ? (liveSessions().find(x => x.sessionId === sid) ?? null) : null;
   const alive = !!s?.alive;
   const logged = (via, extra = {}) => {
-    if (!dry) { lock(); updateTask(id, (x, at) => pushLog(x, at, `send (${via}): ${cpSlice(msg.replace(/\s+/g, ' '), 0, 60)}`)); unlock(); }
+    if (!dry) { lock(); updateTask(id, (x, at) => pushLog(x, at, `send (${via}): ${ref ? `回収 ${ref}: ` : ''}${cpSlice(msg.replace(/\s+/g, ' '), 0, 60)}`)); unlock(); }
     return { ok: true, id, via, ...extra, ...(dry ? { dry: true } : {}) };
   };
   if (alive && s.tmux !== '' && s.entrypoint !== 't3-code') {
@@ -2230,7 +2360,33 @@ function cmdSend(args) {
 const COLLECT_MAX_SENDS = 3;
 const COLLECT_STALE_SEC = 86400;
 const collectStateFile = () => `${TASKS_DIR}/collect-state.json`;
-const COLLECT_HUMAN = '回収: 人に残した';
+const COLLECT_HUMAN = '回収: 人に残した', COLLECT_DONE = '回収: 解消', COLLECT_HUMAN_HOLD = '人の判断待ち (session が人に残した)';
+// session が最後に残した結果 (人に残した / 解消)。後から解消したら、前の「人に残した」は数えない
+const collectMark = t => (t.log ?? []).filter(l => typeof l?.msg === 'string' && (l.msg.startsWith(COLLECT_HUMAN) || l.msg.startsWith(COLLECT_DONE))).at(-1);
+// まだ答えの出ていない「人に残した」(件 → 残した時刻)。件は、回収が 1 つの PR について頼んだ依頼への返事ならその ref、それ以外は '' (タスク全体)。
+// 1 つの PR の解消で、ほかの件の確認待ちを消さないために分ける。依頼への返事 (人に残した / 解消) が出たら、その依頼は終わり。
+// marksOnly: 続きの依頼・段の変更・session の紐付けでは消さず、返事だけを見る (回収が同じことを頼み直さないため)
+const SEND_PR = /^send \([^)]*\): 回収 (?:([\w.-]+\/[\w.-]+#[0-9]+): |\(claude-task collect\) からの依頼です。PR )/;
+function openHumans(t, marksOnly = false) {
+  const open = new Map();
+  let ref = '';
+  for (const l of t.log ?? []) {
+    const m = ts(l?.msg);
+    if (m.startsWith('send ')) {
+      const r = SEND_PR.exec(m);
+      ref = r ? r[1] ?? '?' : ''; // '?' は、どの PR への依頼か log から分からないもの
+      if (!r && !marksOnly) open.clear();
+    } else if (m.startsWith(COLLECT_HUMAN)) { open.set(ref, Date.parse(l.at) / 1000); ref = ''; }
+    else if (m.startsWith(COLLECT_DONE)) { if (ref === '') open.clear(); else open.delete(ref); ref = ''; }
+    else if (!marksOnly && ref === '' && /^(stage: |link )/.test(m)) open.clear();
+  }
+  return open;
+}
+// ref の PR (ref が '' なら枠の中の作業) が人の答え待ちか。枠の中の作業は、どの件が残っていても人の答え待ちとみなす
+const humansOf = (t, ref) => [...openHumans(t, true)].filter(([k]) => ref === '' || k === ref || k === '' || k === '?').map(([, at]) => at);
+const leftToHuman = (t, since, ref) => humansOf(t, ref).some(at => at > since);
+// 人に残したとして止めた後で解消していれば、要確認を外す。sig は止めたときのもので依頼はしていないので、残件があれば頼めるように消す
+const dropSettledHold = (t, st, ref) => { if (st.hold === COLLECT_HUMAN_HOLD && collectMark(t)?.msg.startsWith(COLLECT_DONE) && !humansOf(t, ref).length) { st.hold = ''; st.sig = ''; } };
 const COLLECT_WAITING = '担当 session が聞き返し中';
 const COLLECT_NO_REPO = 'session 終了・repo が見つからない';
 // 枠の中で止まっている作業への依頼: 1 回の上限と、「離れていた」とみなす日数 (これ以上なら最新の取り込みから始めさせる)
@@ -2241,16 +2397,20 @@ const COLLECT_RETRY_SEC = 2 * 3600;
 // idle でも、直近に発言がある session は待っているだけ (background の compile や CI など) のことがあるので、これだけ静かになるまで頼まない
 const COLLECT_SETTLE_SEC = 1800;
 const COLLECT_SETTLING = '担当 session が直近 30 分に動いている (結果待ちかもしれない)';
-const settling = (t, nowe) => ['idle', 'exited'].includes(t.live) && sessionAwaySec(t, nowe) < COLLECT_SETTLE_SEC && (t.live === 'idle' || exitedWatching(t));
+const settling = (t, nowe) => ['idle', 'exited'].includes(t.live) && sessionAwaySec(t, nowe) < COLLECT_SETTLE_SEC && (t.live === 'idle' || threadCarries(t));
 const COLLECT_TOTAL_MAX = 10;
+const COLLECT_BOOKED = '担当 thread の続きが予約されている (時刻になれば動く)';
+// API エラーで止まったものは、予約があっても待っているとはみなさない
+const waitingBooked = (t, nowe, ahead = 0) => { if (!bookedRun(t, ahead)) return false; const info = {}; sessionAwaySec(t, nowe, info); return !info.error; };
 // タスクの無い draft: 触られていない時間がこれ以上なら、基準を満たすものは ready に、足りないものはタスクにして引き取る
 const COLLECT_PROMOTE_QUIET_SEC = 3600;
 const COLLECT_ADOPT_QUIET_SEC = 86400;
 const COLLECT_ADOPT_MARK = '引き取り元: ';
 // 担当 session が最後に動いてからの秒数。session の記録 (transcript) の末尾から、最後の発言 (user / assistant) の時刻を読む。
 // ファイルの更新時刻は使わない (再起動や設定の記録でも更新される)。読めなければタスクの更新時刻
-// error があれば、最後の発言が API エラー (利用上限など) だったときの文面を入れて返す
-function sessionAwaySec(t, nowe, info = {}) {
+// 起きた直後の thread は、まだ発言が無く記録が前の run のままなので、実行中の run があれば thread が動いた時刻も見る
+// error があれば、最後の発言が API エラー (利用上限など) だったときの文面を入れて返す (そのあとに起きていれば入れない)
+function sessionAwaySec(t, nowe, info = {}, th = threadOf(t)) {
   let last = 0;
   if (t.session_id) {
     for (const d of listDir(`${CLAUDE_DIR}/projects`)) {
@@ -2273,6 +2433,7 @@ function sessionAwaySec(t, nowe, info = {}) {
     }
   }
   if (!last) last = Date.parse(t.updated ?? '') / 1000 || nowe;
+  if (th?.running && !th.archived && th.moved > last) { last = th.moved; info.error = ''; }
   return Math.max(0, nowe - last);
 }
 
@@ -2357,7 +2518,7 @@ function readyGaps(f, c) {
   return g;
 }
 // PR の残件。CI の fail と未 resolve の thread (最後が PR 作者の返信なら相手待ち) に、check の判定を重ねる (同じ kind を返したら check の数を採る)。
-// ready の PR には draft と同じ基準も当てる: conflict、bot の thread の閉じ残し (人の thread は返信まででよい)、評価報告の件数。評価報告が無いだけなら数えない。
+// ready の PR には draft と同じ基準も当てる: conflict、bot の thread の閉じ残し (人の thread は返信まででよい)、評価報告の件数。評価報告が無いのも残件に数える (CI が実行中の間は、CI が報告を付けることがあるので数えない)。
 // prev は前回の状態。conflict の有無が計算中の間は前回の判定を引き継ぐ (残件が消えて回数が 0 に戻るのを防ぐ)
 function prResiduals(f, c, prev) {
   const rs = [];
@@ -2373,7 +2534,7 @@ function prResiduals(f, c, prev) {
   if (f.draft === false) {
     if (f.mergeable === 'CONFLICTING' || (f.mergeable !== 'MERGEABLE' && / (.*,)?conflict:/.test(prev?.sig ?? ''))) rs.push({ kind: 'conflict', count: 1, summary: 'conflict' });
     if (f.bot_threads) rs.push({ kind: 'bot-thread', count: f.bot_threads, summary: '返信したまま resolve していない bot の thread' });
-    if (c?.reported !== false && c?.gaps?.length) rs.push({ kind: 'audit', count: 1, summary: `評価報告: ${c.gaps.join('、')}` });
+    if (c?.gaps?.length && (c.reported !== false || !f.ci_pending)) rs.push({ kind: 'audit', count: 1, summary: `評価報告: ${c.gaps.join('、')}` });
   }
   return rs.filter(x => Number(x.count) > 0);
 }
@@ -2422,7 +2583,7 @@ function collectMessage(id, f, residuals, rule, instructions) {
     how + (rule?.notes ? ` ${rule.notes.replace(/[。.\s]*$/, '')}。` : ''),
     instructions.trim(),
     ...[selfDriveBrief(id)].filter(Boolean),
-    `終わったら \`claude-task log ${id} "回収: 解消"\` か \`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回だけ実行してください。`,
+    `終わったら \`claude-task log ${id} "${COLLECT_DONE}"\` か \`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回だけ実行してください。`,
   ].join('\n');
 }
 
@@ -2500,6 +2661,7 @@ async function cmdCollect(args) {
     } else tasks.push(t);
   }
   const facts = await Promise.all(tasks.map(async t => ({ t, prs: await Promise.all(words(t.prs.map(jqRaw)).map(prFacts)) })));
+  const hard = await hardBlockers(e.tasks.filter(t => t.status === 'running'));
   let spawned = 0;
 
   for (const { t, prs } of facts) {
@@ -2508,10 +2670,10 @@ async function cmdCollect(args) {
       R.merged.push({ id: t.id, title: t.title, live: t.live === 'idle', thread: t.t3_thread_id });
       continue;
     }
-    // 待ち先 (blocked_by) が未完了のタスクは残件を数えない。上流の結論で PR の中身が変わりうるので、今の PR を直させない
+    // 待ち先 (blocked_by) が未完了で、その PR もまだ ready でないタスクは残件を数えない。上流の結論で PR の中身が変わりうるので、今の PR を直させない
     // (merge 済みの片付けは上で済ませる。待ち先を待つ間は回収の対象外なので、要確認の状態も捨てる。待ち先が閉じれば次の回から数え直す)
-    if (t.blocking.length > 0) {
-      R.blocked.push({ id: t.id, title: t.title, blocking: t.blocking });
+    if (hard.get(t.id)?.length) {
+      R.blocked.push({ id: t.id, title: t.title, blocking: hard.get(t.id) });
       continue;
     }
     // 2. 残件
@@ -2562,6 +2724,7 @@ async function cmdCollect(args) {
       if (st.sig !== sig && st.hold) { st.hold = ''; st.sent = 0; }
       // 聞き返しで止まっていた session が動き出したら、要確認を外す
       if (st.hold === COLLECT_WAITING && t.live !== 'waiting') st.hold = '';
+      dropSettledHold(t, st, f.ref);
       const toHold = reason => {
         st.hold = reason; st.held_at = nowe; st.sig = sig;
         R.held.push({ ...brief, reason, held_at: nowe });
@@ -2570,9 +2733,9 @@ async function cmdCollect(args) {
       brief.sent = st.sent;
       brief.human = alt((t.log ?? []).filter(l => typeof l?.msg === 'string' && l.msg.startsWith(COLLECT_HUMAN)).at(-1)?.msg, '').replace(COLLECT_HUMAN, '').replace(/^[:：\s]+/, '');
       if (st.hold) { R.holding.push({ ...brief, key: f.ref, reason: st.hold, held_at: st.held_at ?? nowe, days: Math.floor((nowe - (st.held_at ?? nowe)) / 86400) }); state[f.ref] = st; continue; }
-      const humanLeft = (t.log ?? []).some(l => typeof l?.msg === 'string' && l.msg.startsWith(COLLECT_HUMAN) && Date.parse(l.at) / 1000 > st.last_sent);
+      const humanLeft = leftToHuman(t, st.last_sent, f.ref);
       if (hold) toHold(hold);
-      else if (st.sent > 0 && humanLeft) toHold('人の判断待ち (session が人に残した)');
+      else if (st.sent > 0 && humanLeft) toHold(COLLECT_HUMAN_HOLD);
       else if (st.sig === sig) {
         if (st.sent > 0 && nowe - st.last_sent >= COLLECT_STALE_SEC) toHold('依頼から 1 日たっても変化なし');
         else R.skipped.push({ ...brief, reason: '同じ残件に依頼済み' });
@@ -2591,7 +2754,7 @@ async function cmdCollect(args) {
             ? `作業場所は既存の worktree ${w.path} (新しい worktree は作らない。cd してから作業する)。\n`
             : `この PR の branch ${f.head_ref} の worktree は残っていません。origin から取得して worktree を作り直してから作業してください (新しい branch は切らない)。\n`) + msg;
         }
-        const d = deliver(t.id, msg, { spawnDir, spawnBackend: spawnDir ? 't3' : '', dry });
+        const d = deliver(t.id, msg, { spawnDir, spawnBackend: spawnDir ? 't3' : '', dry, ref: f.ref });
         if (d.ok) {
           if (d.via === 'spawn') spawned++;
           st.sent += 1; st.sig = sig; st.last_sent = nowe;
@@ -2674,7 +2837,7 @@ async function cmdCollect(args) {
     let nudged = 0;
     for (const t of e.tasks.filter(t => t.type === 'work' && t.repair !== true && t.status === 'running' && !acted.has(t.id))) {
       const g = gateOf(t, td);
-      if (g === 'start' || g === 'hold' || t.blocking.length > 0) continue;
+      if (g === 'start' || g === 'hold' || hard.get(t.id)?.length) continue;
       const prs = factsOf.get(t.id) ?? [];
       const drafts = prs.filter(f => f.draft === true && f.state === 'OPEN');
       if (prs.length && !drafts.length) continue; // PR が ready (枠を出ている)
@@ -2689,6 +2852,7 @@ async function cmdCollect(args) {
       const sig = `${stage} ${drafts.map(f => f.head_sha).join(',') || 'no-pr'}`;
       const st = prev ? { ...prev } : { id: t.id, sent: 0, sig: '', last_sent: 0, hold: '' };
       if (st.hold && (st.sig !== sig || (st.hold === COLLECT_WAITING && t.live !== 'waiting'))) { st.hold = ''; if (st.sig !== sig) st.sent = 0; }
+      dropSettledHold(t, st, '');
       if (st.sig !== sig) st.tries = 0; // 前の依頼から進んだ
       // 要確認のまま session が閉じられたら、ready になっていない作業を置き去りにしない。要確認を外して続きを頼む。
       // 閉じた = tmux の session が終了して thread も無い / thread が対応済み (同じ thread に送る) / thread がアーカイブ済み (起動し直す)。
@@ -2701,10 +2865,11 @@ async function cmdCollect(args) {
         human: alt((t.log ?? []).filter(l => typeof l?.msg === 'string' && l.msg.startsWith(COLLECT_HUMAN)).at(-1)?.msg, '').replace(COLLECT_HUMAN, '').replace(/^[:：\s]+/, '') };
       const toHold = reason => { st.hold = reason; st.held_at = nowe; st.sig = sig; R.held.push({ ...brief, reason, held_at: nowe }); };
       if (st.hold) { R.holding.push({ ...brief, key, reason: st.hold, held_at: st.held_at ?? nowe, days: Math.floor((nowe - (st.held_at ?? nowe)) / 86400) }); state[key] = st; continue; }
-      const humanLeft = (t.log ?? []).some(l => typeof l?.msg === 'string' && l.msg.startsWith(COLLECT_HUMAN) && Date.parse(l.at) / 1000 > st.last_sent);
+      const humanLeft = leftToHuman(t, st.last_sent, '');
       if (t.live === 'waiting') toHold(COLLECT_WAITING);
-      else if (st.sent > 0 && humanLeft) toHold('人の判断待ち (session が人に残した)');
+      else if (st.sent > 0 && humanLeft) toHold(COLLECT_HUMAN_HOLD);
       else if (st.sig === sig && st.sent > 0 && nowe - st.last_sent < COLLECT_RETRY_SEC) R.skipped.push({ ...brief, reason: '依頼したばかり (進まなければ次回以降また頼む)' });
+      else if (waitingBooked(t, nowe)) R.skipped.push({ ...brief, reason: COLLECT_BOOKED });
       else if (settling(t, nowe)) R.skipped.push({ ...brief, reason: COLLECT_SETTLING });
       else if ((st.tries ?? st.sent) >= COLLECT_MAX_SENDS || st.sent >= COLLECT_TOTAL_MAX) toHold(`${st.sent} 回依頼しても ready にならず`);
       else if (nudged >= COLLECT_NUDGE_MAX) R.skipped.push({ ...brief, reason: `続きの依頼は 1 回 ${COLLECT_NUDGE_MAX} 件 (次回)` });
@@ -2940,6 +3105,8 @@ async function cmdFinish(id, to, args, o = STDOUT) {
   // 閉じたタスクは一覧に残さない (件数とともに読み込みが増え続けるため)。epic の進捗用に、親へ閉じた数だけ足す
   if (parent && isFile(taskFile(parent))) updateTask(parent, p => { p.kids_done = alt(p.kids_done, 0) + 1; });
   closeTask(id, to);
+  // 自己修正の結果 (commit) は履歴に残す。タスクは消えるので、同じ不具合がまた起きたときに前の修正を辿れるようにする
+  if (t.repair === true) writeJsonAtomic(repairsFile(), repairHistory().map(x => x.id === id ? { ...x, result: to === 'done' ? cpSlice(result, 0, 200) : '取り下げ' } : x));
   unlock();
   await cleanupMerged(dir, o);
   const after = await enriched({ repos: 'none' });

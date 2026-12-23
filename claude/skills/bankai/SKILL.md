@@ -16,7 +16,7 @@ model: sonnet
 |---|---|
 | なし | `claude-task intake --add` → `claude-task dispatch --launch` (キューに積んで、枠まで起動) |
 | `確認` (「見るだけ」「dry」など、起動しない旨の指示) | `claude-task dispatch` |
-| 数字 (「枠 3 で」など) | `--slots <n>` を足す |
+| 数字 (「枠 3 で」など) | `--slots <n>` を足す (既定は通常 3、限定解除中 5) |
 | `限定解除` (「確認待ちを枠から外して」「止まらず回して」など) | `claude-task limit-release on [--dirs <repo>,...] [--skip T-<n>,...] [--slots <n>] [--until YYYY-MM-DDTHH:MM]` → `claude-task intake --add` → `claude-task dispatch --launch` |
 | `限定解除 終了` (「通常に戻して」など) | `claude-task limit-release off` |
 
@@ -36,7 +36,7 @@ model: sonnet
 この skill は始める合図だけを担う。起動したら報告して終わり、待ったり見張ったりしない。続きは T3 Code の workflow が常に回す。
 
 - 補充「積む-見つけて積む」、解放「消化する-解放」、差し戻しと片付け「確かめる-回収」、見張り「確かめる-見張り」
-- 止まった作業は、見張りが調整役の agent を必要なときだけ起動して動かす。仕組みの不具合は自己修正 (`claude-task repair`) に積まれ、優先度 1 としてすぐ直り始める。人には Mac 通知が届く (PR が ready になった、確認待ち、人の対応が要る不具合)。限定解除中は確認待ちの通知だけ止まる
+- 止まった作業は、見張りが調整役の agent を必要なときだけ起動して動かす。仕組みの不具合は自己修正 (`claude-task repair`) に積まれ、優先度 1 としてすぐ直り始める。人には Mac 通知が届く (PR が ready になった、確認待ち、作業が尽きた、人の対応が要る不具合)。限定解除中は確認待ちの通知だけ止まる
 - 今の状態を聞かれたら `claude-task lanes`
 
 定期実行は T3 Code の workflow「消化する-解放」(`t3/workflows/digest-release.ts`) が同じコマンドを回す。この skill は手動で今すぐ回したいときの入口。

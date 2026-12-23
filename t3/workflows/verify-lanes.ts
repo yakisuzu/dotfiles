@@ -3,7 +3,7 @@
 import { cli, limitReleased, workHours } from "./_lib.ts";
 
 const Take = Schema.Struct({
-  text: Schema.String, handle: Schema.Array(Schema.String), limit_release: Schema.Boolean, project: Schema.String,
+  text: Schema.String, handle: Schema.Array(Schema.String), limit_release: Schema.Boolean, project: Schema.String, launch: Schema.Number,
   notices: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String, msg: Schema.String, url: Schema.String })),
 });
 
@@ -23,7 +23,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 - 枠が空いたまま: \`claude-task dispatch\` と \`claude-task intake\` の出力で原因を見る。起動できるなら \`claude-task dispatch --launch\`
 - 定期実行が止まった: \`t3 workflow show <run>\` で原因を見る。次の回が正常に動いているか、一時的な失敗なら何もしない (副作用のある step を二重に実行しうるので、安易に resume しない)
 - 同じタスクの log に、同じ内容の依頼 (send) が 3 回以上あって進んでいない: もう頼まず、人に知らせる
-- 仕組みの不具合 (claude-task や定期実行が誤動作している、同じ止まり方が 2 つ以上のレーンや 2 回以上の点検で起きている): 症状を回避して終わりにせず、証拠を確かめて \`claude-task repair "<不具合を 1 行>" -- "<症状・証拠 (run や出力)・再現手順・分かっている原因>"\` で自己修正に積み、\`claude-task dispatch --launch\` で始める。1 件の作業だけの事情、T3 Code や外部サービス側の問題、証拠の無い推測は積まない。repair が上限で拒否したら人に知らせる
+- 仕組みの不具合 (claude-task や定期実行が誤動作している、同じ止まり方が 2 つ以上のレーンや 2 回以上の点検で起きている): 症状を回避して終わりにせず、証拠を確かめて \`claude-task repair "<不具合を 1 行>" -- "<症状・証拠 (run や出力)・再現手順・分かっている原因>"\` で自己修正に積み、\`claude-task dispatch --launch\` で始める。1 件の作業だけの事情、T3 Code や外部サービス側の問題、証拠の無い推測は積まない。repair は、まず直近の自己修正の履歴を出して止まる。症状や誤っている判定・部品が同じもの、条件違いで似た形のものがあれば \`--again T-<n>\`、無ければ \`--new\` を付けて積み直す (迷ったら --again)。2 回直しても再発していれば起動せずに積むので、そのときは人に知らせる
 人の対応が要るもの (権限、進まない作業、自己修正で直らない不具合) だけ \`claude-task notify --task T-<n> "レーンの調整" "<何が起きていて、何をしてほしいか>"\` で知らせます (タスクに紐づかなければ --task を省く)。
 
 ## 守ること
@@ -35,7 +35,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 
 export const lanes = T3.workflow(
   "確かめる-見張り",
-  { version: 4, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
+  { version: 5, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
     // 点検そのものが動かないと自己修正も始まらないので、ここだけは claude-task を使わずに人へ知らせる
@@ -45,6 +45,8 @@ export const lanes = T3.workflow(
     for (const [i, n] of t.notices.entries()) {
       yield* cli(`通知 ${i + 1}: ${n.title}`, 'claude-task notify $TASK "$TITLE" "$MSG" "$URL" && echo 通知した', { TASK: n.id ? `--task ${n.id}` : "", TITLE: n.title, MSG: n.msg, URL: n.url });
     }
+    // 空いた枠は、解放 (10 分ごと) を待たずに埋める。入口からの補充は解放に任せる
+    if (t.launch > 0) yield* cli("空いた枠に起動する", "claude-task dispatch --launch", { CLAUDE_TASK_BACKENDS: "t3,tmux" });
     if (!t.handle.length) return t.text;
     if (!t.project) return `${t.text}\n調整役を動かせない (local.json に lanes.project が無い)\n${t.handle.join("\n")}`;
     // 失敗しても run を止めない。ack しないので、次の回以降に渡し直される
