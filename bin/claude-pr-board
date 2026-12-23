@@ -105,7 +105,9 @@ async function collect(st) {
     const roll = p.commits.nodes[0]?.commit.statusCheckRollup, thr = p.reviewThreads.nodes.filter(x => !x.isResolved);
     const failing = [...new Set((roll?.contexts.nodes ?? []).filter(c => ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED'].includes(c.conclusion ?? c.state)).map(c => c.name ?? c.context))];
     const c = await runCheck(p, thr, failing);
-    return { p, thr, c, ci: roll?.state ?? '', refs: mentions(p, [p.body, ...(c?.report?.notes ?? [])]) };
+    // check が「数えなくてよい」とした fail だけなら、CI は失敗とみなさない
+    const ignored = failing.length > 0 && failing.every(n => c?.ignore_checks?.includes(n));
+    return { p, thr, c, ci: ignored ? 'SUCCESS' : roll?.state ?? '', refs: mentions(p, [p.body, ...(c?.report?.notes ?? [])]) };
   }));
   const S = await states(rows.flatMap(({ p, refs }) => [...refs.keys(), ...(st.verdicts[`${p.repository.name}-${p.number}`]?.after ?? [])]));
   const openPr = r => S.get(r)?.__typename === 'PullRequest' && S.get(r).state === 'OPEN';

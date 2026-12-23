@@ -2367,7 +2367,7 @@ function cmdSend(args) {
 // ready への切り替え: draft のうち、CI が通り、conflict と未 resolve の thread が無く、check の gaps が空のものを ready にする (merge はしない)
 // 注入 (~/.claude/local.json の collect.rules。タスクの dir に部分一致した最初の 1 件):
 //   {"dir": "<org>/<repo>", "check": "<command>", "resolver": "<skill>", "notes": "<依頼文に足す一言>", "handoff_label": "<引き渡しの印のラベル>"}
-//   check は stdin に PR の事実 (JSON) を受け、{"residuals": [{"kind","count","summary"}], "hold": "<要確認の理由 or 空>", "gaps": ["<ready に足りないもの>"], "reported": <評価報告があるか>} を stdout に返す
+//   check は stdin に PR の事実 (JSON) を受け、{"residuals": [{"kind","count","summary"}], "hold": "<要確認の理由 or 空>", "gaps": ["<ready に足りないもの>"], "ignore_checks": ["<数えなくてよい fail の check 名>"], "reported": <評価報告があるか>} を stdout に返す
 //   gaps は評価報告の件数など repo 固有の ready の基準。返さなければ機械では ready にしない。collect.root は、タスクの無い draft を引き取るときの clone の親 (<root>/<owner>/<repo>)
 //   resolver は依頼文で使わせる skill。無ければ /work-to-pr の回収ループ
 const COLLECT_MAX_SENDS = 3;
@@ -2505,13 +2505,16 @@ async function prFacts(ref) {
   };
 }
 
+// check が「数えなくてよい」とした fail (ignore_checks) を、PR の事実から除く
+const dropIgnored = (f, c) => { if (c?.ignore_checks?.length) f.failing_checks = f.failing_checks.filter(n => !c.ignore_checks.includes(n)); return c; };
 function runCheck(cmd, facts) {
   const r = run('/bin/sh', ['-c', cmd], { input: JSON.stringify(facts) });
   if (r.code !== 0) return { error: `check が失敗 (exit ${r.code}): ${chomp(r.stderr) || chomp(r.stdout)}` };
   try {
     const o = JSON.parse(r.stdout);
     return { residuals: Array.isArray(o.residuals) ? o.residuals.filter(x => x && typeof x.kind === 'string') : [], hold: typeof o.hold === 'string' ? o.hold : '',
-      gaps: Array.isArray(o.gaps) ? o.gaps.filter(x => typeof x === 'string' && x) : null, reported: o.reported !== false };
+      gaps: Array.isArray(o.gaps) ? o.gaps.filter(x => typeof x === 'string' && x) : null,
+      ignore_checks: Array.isArray(o.ignore_checks) ? o.ignore_checks : [], reported: o.reported !== false };
   } catch (e) { return { error: `check の出力を JSON として読めません: ${e.message}` }; }
 }
 
@@ -2699,7 +2702,7 @@ async function cmdCollect(args) {
       if (f.unresolved_threads === null) { R.errors.push({ id: t.id, ref: f.ref, error: 'review thread を読めません (GraphQL)' }); continue; }
       // 他人の PR には触らない (ready にも、直す依頼もしない)。merge 済みの片付けだけ行う
       if (!f.mine) { R.waiting.push({ id: t.id, title: t.title, ref: f.ref, url: f.url, residuals: [], reason: '自分の PR ではない (merge されるのを待つだけ)' }); continue; }
-      const c = rule?.check ? runCheck(rule.check, { id: t.id, ...f }) : null;
+      const c = dropIgnored(f, rule?.check ? runCheck(rule.check, { id: t.id, ...f }) : null);
       if (c?.error) { R.errors.push({ id: t.id, ref: f.ref, error: c.error }); continue; }
       const residuals = prResiduals(f, c, state[f.ref]);
       let hold = c?.hold ?? '';
@@ -2795,7 +2798,7 @@ async function cmdCollect(args) {
       if (f.error || f.unresolved_threads === null) { R.errors.push({ id: '-', ref: f.ref, error: f.error || 'review thread を読めません (GraphQL)' }); continue; }
       if (f.state !== 'OPEN' || !f.mine) continue;
       const rule = localRule('collect', f.ref);
-      const c = rule.check ? runCheck(rule.check, { id: '-', ...f }) : null;
+      const c = dropIgnored(f, rule.check ? runCheck(rule.check, { id: '-', ...f }) : null);
       if (c?.error) { R.errors.push({ id: '-', ref: f.ref, error: c.error }); continue; }
       const residuals = prResiduals(f, c, null);
       const gaps = f.draft ? readyGaps(f, c) : residuals.map(x => x.summary || x.kind);
