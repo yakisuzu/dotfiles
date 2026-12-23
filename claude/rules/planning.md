@@ -46,7 +46,6 @@ alwaysApply: true
 
 ## Native Plan Mode Plans
 
-- Claude Code 本体が plan mode で自動保存する plan (codename 命名の `*.md`) は `~/.claude/plans/` 直下にそのまま保存される
-  - `plansDirectory` 設定による物理的な分離 (`~/.claude/plans-native/` へのリダイレクト) は試みたが、検証の結果機能しないため撤回済み (詳細: `plan-system-design.md`)
+- Claude Code 本体が plan mode で自動保存する plan (codename 命名の `*.md`) は `~/.claude/plans/` 直下にそのまま保存される。`plansDirectory` 設定で別の場所へ分けることはできない (理由: `plan-system-design.md`)
 - `plan-index.sh` は `plan-/feature-/research-<topic>.md` の命名規則に一致するファイルのみを INDEX に含めるため、native plan の codename ファイルは自動的に検索対象外になる
 - 残す価値がある native plan は命名規則に沿って rename + frontmatter を付与し、該当グループへ移動して取り込む (移動後に INDEX に反映される)

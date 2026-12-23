@@ -36,7 +36,7 @@ model: sonnet
 この skill は始める合図だけを担う。起動したら報告して終わり、待ったり見張ったりしない。続きは T3 Code の workflow が常に回す。
 
 - 補充「積む-見つけて積む」、解放「消化する-解放」、差し戻しと片付け「確かめる-回収」、見張り「確かめる-見張り」
-- 止まった作業は、見張りが調整役の agent を必要なときだけ起動して動かす。仕組みの不具合は自己修正 (`claude-task repair`) に積まれ、優先度 1 としてすぐ直り始める。人には Mac 通知が届く (PR が ready になった、確認待ち、作業が尽きた、人の対応が要る不具合)。限定解除中は確認待ちの通知だけ止まる
+- 止まった作業は、見張りが調整役の agent を必要なときだけ起動して動かす。仕組みの不具合は自己修正 (`claude-task repair`) に積まれ、優先度 1 としてすぐ直り始める。人には Mac 通知が届く (PR が ready になった、確認待ち、作業が尽きた、限定解除が終わった、人の対応が要る不具合)。限定解除中は確認待ちの通知だけ止まる
 - 今の状態を聞かれたら `claude-task lanes`
 
 定期実行は T3 Code の workflow「消化する-解放」(`t3/workflows/digest-release.ts`) が同じコマンドを回す。この skill は手動で今すぐ回したいときの入口。
@@ -48,7 +48,7 @@ model: sonnet
 - 空きが無いときは、枠の中のタスクを「ユーザーの番のもの」から順に挙げる:
   - session が返事待ち (idle / waiting): 聞き返しに答えれば進む。移動先を添える
   - session が終了済み (exited): 続きは `/hadou <n>`、不要なら `claude-task drop`、作業が済んでいれば `claude-task done`
-  - PR が draft: 回収が終われば担当 session が `claude-task stage T-<n> ready` で外す
+  - PR が draft: 基準 (CI 成功・conflict なし・未 resolve の thread なし・repo ごとの点検) を満たせば、回収か担当 session (`claude-task stage T-<n> ready`) が ready にする
 - 一覧表は貼らない (全体は `claude-task ls` か GUI で見る)
 
 ## 守ること

@@ -29,7 +29,7 @@ name は受け付けない。session の名前は作業内容から決める。
 ## Steps
 
 1. **起動前の確認と name の決定**
-   - `task:` があれば `claude-task show <id>` で JSON を読む。status が `done` / `dropped` なら起動せず報告して止める。`running` で session が生きている (`claude-task ls` の返事待ち/実行中に出ている) なら二重起動になるため止めて報告する。
+   - `task:` があれば `claude-task show <id>` で JSON を読む。status が `done` / `dropped` なら起動せず報告して止める。`running` で session が生きている (`claude-task ls` の返事待ち/実行中に出ている) なら、新しく起動しない。追記が無ければ Step 2 の `launch` に進む (今の session に切り替わる)。追記があれば `spawn` は使わず (二重起動になる)、`claude-task send T-<n> -- <追記>` で今の session に渡す。`model:` の指定は動いている session には効かないので、そう報告する。
    - `task:` 無し: 作業内容を短い作業名 (`NAME`) にする。例は「Foo と Bar の分離」。個人名、アカウント名、タスク番号は名前に入れない。短い作業名を作れないときは `claude-task session-name ""` の出力を使う。window 名の衝突は `spawn` が避けるので確認しない。
    - プロンプトの内容が全く特定できない場合のみ、ここで止めてユーザーに確認する。
 

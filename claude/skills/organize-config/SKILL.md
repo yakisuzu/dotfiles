@@ -133,8 +133,8 @@ Skills として**作る**もの:
 **追加観点 (公式ドキュメントがカバーしないもの):**
 - bundled skill との重複: Claude Code の bundled skill を列挙する (commands リファレンス、または `/help`)。bundled skill (例: `/run`, `/verify`, `/code-review`, `/update-config`, `/run-skill-generator`) と重複する custom skill は薄い wrapper に縮小すべき: bundled skill に委譲し、repo / チーム固有の追加分 (追加チェック、デフォルト値、ポリシー) だけを残す
 - repo 内の skill 間一貫性: 命名パターンの統一 (`processing-pdfs` と `pdf-tool` と `do_excel` を混在させない)、skill を跨いで 1 概念 1 用語
-- ハードコードされたパス: skill 本文は `${CLAUDE_SKILL_DIR}` / `${CLAUDE_PROJECT_DIR}` を使うこと。`~/.claude/skills/<name>/...` は禁止 -- ハードコードされたパスは plugin 配布時や他ユーザー環境で壊れる
-- `allowed-tools` のスコープ: スコープ付きルール (`Bash(git *)`, `Bash(${CLAUDE_SKILL_DIR}/scripts/run.sh *)`) を使う。`Bash` のような裸のツール名は不可
+- ハードコードされたパス: skill 本文は変数 `CLAUDE_SKILL_DIR` / `CLAUDE_PROJECT_DIR` (`${名前}` の形で書く) を使うこと。`~/.claude/skills/<name>/...` は禁止 -- ハードコードされたパスは plugin 配布時や他ユーザー環境で壊れる
+- `allowed-tools` のスコープ: スコープ付きルール (`Bash(git *)`, `Bash(<skill のディレクトリの変数>/scripts/run.sh *)`) を使う。`Bash` のような裸のツール名は不可
 - `model` / `effort` の値: alias (`sonnet`, `opus`, `haiku`, `fable`) か `inherit` を使う。日付付き model ID の固定は禁止 -- 陳腐化する
 
 #### Skill 配布基準
@@ -210,7 +210,7 @@ hooks で**フラグする**もの:
 - sh/js で足りるのに Python のスクリプト -> sh または Node.js での書き直しを提案
 - settings.json 内の複雑なインラインコマンド (パイプ、条件分岐) -> スクリプトファイルへの抽出を提案
 - スクリプトファイルの実行権限漏れ
-- `$CLAUDE_PROJECT_DIR` / `${CLAUDE_SKILL_DIR}` を使わないハードコードされた絶対パス
+- 変数 `CLAUDE_PROJECT_DIR` / `CLAUDE_SKILL_DIR` を使わないハードコードされた絶対パス
 - 遅い副作用を持つブロッキングな `Stop`/`PostToolUse` hook -> `async: true` を提案
 - hook スクリプトが際限なく追記する debug ログファイル -> ローテーション / 切り詰め、または安定後の削除を提案
 
@@ -247,7 +247,7 @@ hooks で**フラグする**もの:
 10. [Resolve collision] skills/{name} が `~/.claude/skills/` と `.claude/skills/` の両方に存在 (理由: 優先順位が片方をマスクする)
 11. [Migrate command] .claude/commands/{name}.md -> skills/{name}/SKILL.md (理由: custom command は skill に統合済み。補助ファイルと起動制御が使えるようになる)
 12. [Scope tools] skills/{name} の `allowed-tools: Bash` -> `Bash(git *)` 等 (理由: 裸のツール名はそのターンの全操作を許可してしまう)
-13. [Fix path] skills/{name} 本文が `~/.claude/skills/{name}/...` を参照 -> `${CLAUDE_SKILL_DIR}/...` (理由: インストールパスのハードコード)
+13. [Fix path] skills/{name} 本文が `~/.claude/skills/{name}/...` を参照 -> 変数 `CLAUDE_SKILL_DIR` を使ったパス (理由: インストールパスのハードコード)
 14. [Invocation control] skills/{name} -> `disable-model-invocation: true` / `user-invocable: false` を追加 (理由: 副作用のあるワークフロー / 背景知識)
 15. [Async hook] hooks/{event} {script} -> `async: true` を追加 (理由: 遅い副作用がセッションをブロックする)
 16. [Remove or complete] skills/{name}/ に SKILL.md がない (理由: 死んだ placeholder ディレクトリ)
@@ -331,6 +331,7 @@ settings.json の編集 (permissions, hooks の接続, env) は手編集では�
 - **対象**: skill、rules、AGENTS.md / CLAUDE.md、設計文書、定期実行の依頼文、コードのコメント
 - **ログを書かない**: 今の決まりと手順、その理由だけを現在形で書く。経緯 (「〜を廃止した」「以前は〜」「〜ことがあった」)、確認した日付、自分たちの計測や検証の結果は、commit message・PR・plan (`research-*.md`) に書く。commit の前に、追加した行にこれらが残っていないか確かめる。外部の資料の数字は、根拠として出典つきで引用してよい
 - **理由は決まりの隣に短く**: 理由が無いと、当てはまらない場面を読み手が判断できない。却下した案は、また提案されそうなものだけ、理由を現在形で書く
+- **変数の名前は `${}` で囲まずに書く**: skill 本文の `${}` 付きの変数は、読み込み時に実際のパスへ置き換わる。変数そのものを説明する文では、囲むと説明が実パスに化けて読めなくなる
 - **How-to のみ**: skill には手順と判断基準だけを書くこと。調査結果、現状のまとめ、コードと同期し続ける必要がある repo 固有データは絶対に書かない。そうしたデータは source of truth から乖離し、skill の品質を静かに劣化させる。repo の状態は常に実行時に動的に収集する。普遍的なガイドラインや閾値 (公式ドキュメントの数値等) は判断基準 (どう判定するか) として書いてよい。
 
 ## Best Practice Reference

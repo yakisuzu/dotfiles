@@ -11,8 +11,8 @@
 #   - サブグループ: "." で始まらない第一階層サブディレクトリ (team-a, team-b 等) 直下の同上
 #
 # 命名規則に一致しないファイル (Claude Code native plan mode が自動保存する
-# codename 命名の *.md 等) は対象外。native plan の物理的分離 (plansDirectory)
-# は検証の結果機能しないため撤回済み — この命名規則フィルタが代替手段。
+# codename 命名の *.md 等) は対象外。plansDirectory の設定では
+# native plan を別の場所に分けられないので、この命名規則で見分ける。
 #
 # 各グループの INDEX.md は上書き生成される。手動編集しないこと。
 #

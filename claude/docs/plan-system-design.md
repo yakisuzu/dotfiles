@@ -2,12 +2,12 @@
 
 > このドキュメントは plan 運用システムを変更する時に読む。通常セッションで読む必要はない。
 
-対象コンポーネント: `claude/rules/planning.md` / `claude/hooks/plan-index.sh` / `claude/hooks/init-session.sh` / `claude/settings.base.json` の `plansDirectory`。
+対象コンポーネント: `claude/rules/planning.md` / `claude/hooks/plan-index.sh` / `claude/hooks/init-session.sh`。
 
 ## 1. resume ではなく検索 (Search Instead of Resume)
 
 - **決定**: plan/research ファイルを topic 単位で横断検索し、UPDATE して使い回す運用にする。セッション resume には依存しない。
-- **理由**: Claude Code 公式の plan は「セッションに紐づく一時成果物」モデルで、後から戻る公式手段は `claude --resume` のみ (2026-09 時点、v2.1.228 で確認)。topic 単位で横断検索する公式機構は存在しない。過去の調査・計画を「あのセッションを覚えている」前提で扱うと、セッションを跨いだ瞬間に参照不能になる。
+- **理由**: Claude Code 公式の plan は「セッションに紐づく一時成果物」モデルで、後から戻る公式手段は `claude --resume` のみ。topic 単位で横断検索する公式機構は存在しない。過去の調査・計画を「あのセッションを覚えている」前提で扱うと、セッションを跨いだ瞬間に参照不能になる。
 - **却下した代替案**: `claude --resume` の運用ルール化 (session_id を控えておいて resume する)。session_id の管理コストが高く、複数トピックが1セッションに混在すると絞り込めない。かつ resume は「同じ会話の続き」であって「topic を起点にした知識検索」には向かない。
 
 ## 2. CLAUDE.md / auto memory ではなく plan file + INDEX を選んだ理由
@@ -32,7 +32,7 @@
 
 - **決定**: Claude Code 本体が plan mode で自動保存する codename ファイル (例: `refactored-questing-sun.md`) は物理的に分離せず、`plan-index.sh` の対象ファイルを命名規則 (`plan-/feature-/research-<topic>.md`) に完全一致するものだけに絞るフィルタで検索対象から除外する。
 - **理由**: native plan はファイル名がランダムな codename で topic を表さず、frontmatter も付与されない。検索 corpus に混在させると INDEX.md の信頼性が下がる。命名規則フィルタなら frontmatter の有無に関わらず確実に除外でき、物理的な分離機構の可用性に依存しない。
-- **却下した代替案**: `plansDirectory` 設定で `~/.claude/plans-native/` に物理分離する案 (2026-09-29 撤回)。Claude Code 側の project root 制約により機能せず、native plan は corpus 直下に漏れ続けていた。加えて dotfiles 共有設定へのフルパス直書きで他マシン drift の問題もあった。検証の詳細は `plansdirectory-native-plan-isolation` (research file, INDEX から検索可) を参照。
+- **却下した代替案**: `plansDirectory` 設定で `~/.claude/plans-native/` に物理分離する案。Claude Code 側の project root 制約により機能せず、native plan は corpus 直下に保存され続ける。dotfiles 共有設定にフルパスを直書きすることにもなり、他マシンとずれる。検証の詳細は `plansdirectory-native-plan-isolation` (research file, INDEX から検索可) を参照。
 
 ## 5. `.active/{session_id}` の役割
 
@@ -48,6 +48,7 @@
 - 遡及的に frontmatter を付与した古い plan は、status が機械的に `done` になっているだけで本文の実態と乖離している可能性がある。status だけを鵜呑みにせず、疑わしい場合は本文を確認する。
 - INDEX.md は生成物であり `~/.claude/plans/` 配下 (dotfiles の git 管理外) にあるため、git 管理していない。
 - `claude/rules/` 配下には長文の設計思想を置かない。rules は毎セッション無条件注入されるため、設計思想のような読む頻度の低い内容を置くと固定費が積み上がる。設計思想はこのドキュメント (`claude/docs/`) に置き、rules からは1行のポインタで参照する。
+- `rules/planning.md` には、保存先と命名だけでなく frontmatter の書式と status の決まりも置く。plan はどの session も、skill を呼ばずに書き始めることがあり、書式が崩れると INDEX から見つからなくなるため。
 
 ## 7. session 間の依存は宣言しない
 
@@ -58,6 +59,6 @@
 ## 8. root 直下は未整理 (inbox) として扱う
 
 - **決定**: `~/.claude/plans/` 直下に置かれた plan は「group 未決定の未整理」とみなし、常に整理対象にする。SessionStart hook が root の件数を通知し、気づいた session が `CLAUDE.local.md` の Plan Group mapping を足して group へ移す。
-- **理由**: mapping に無い repo (別 repo として clone した製品の一部、横断ツール等) で作業すると plan が root に落ち、気づかないまま溜まる (2026-10 に 20 件溜まっていた)。root を「正規の置き場」と定義すると、どの plan が group 未決定なのか判別できない。root = 未整理と定義することで、root の件数そのものが整理の要否を表す指標になる。
+- **理由**: mapping に無い repo (別 repo として clone した製品の一部、横断ツール等) で作業すると plan が root に落ち、気づかないまま溜まる。root を「正規の置き場」と定義すると、どの plan が group 未決定なのか判別できない。root = 未整理と定義することで、root の件数そのものが整理の要否を表す指標になる。
 - **mapping の照合**: pattern は cwd への前方一致 (部分一致) で、最初に一致した行を採用する。subdir ごとの行は不要 (親 repo の行で拾える)。org 全体の fallback 行 (`<org>/: org`) を最後に置けば、org 配下の新 repo は少なくとも org group に入る。
 - **却下した代替案**: hook が mapping を読んで自動で移動する案。plan の group 判定は repos frontmatter や内容に依存し、cwd だけでは決まらないケース (横断 repo の plan を製品 group に置きたい等) があるため、機械的な移動は誤配置を生む。通知のみ機械化し、判断と移動は session に委ねる。
