@@ -79,7 +79,7 @@ if [ "$TRIGGER" != "compact" ] && [ "$TRIGGER" != "fork" ] && git rev-parse --gi
 
   # 3. ディレクトリが残っている worktree-* を差分で判定
   # 生きている session が中で作業中の worktree は、未変更でも消さない
-  # (/bankai はリポジトリのルートで子 session を起動し、子が起動後に EnterWorktree する。並列起動すると、
+  # (claude-task はリポジトリのルートで子 session を起動し、子が起動後に EnterWorktree する。並列起動すると、
   #  未変更の直後に別 session の SessionStart がそれを消してしまうため)
   LIVE_CWDS=""
   for reg in "$SESSIONS_REGISTRY_DIR"/*.json; do

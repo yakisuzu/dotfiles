@@ -30,7 +30,7 @@
 //                                      hold_until 保留期限。その日まで保留 (「保留中」。依頼の催促をしない)。当日から「保留期限到来 (要判断)」として先頭に出す
 //                                                 (リマインダー。催促する・done にする・hold_until= で延ばすのいずれかを人が決める)
 //                                    タスクを追加し ID を出力。--waiting-on ありなら waiting、dir 指定ありなら queued、無しなら inbox
-//   claude-task ls [--all] [--json|--slack|--board [--expand]|--board-json] [--all-sessions]
+//   claude-task ls [--json|--slack|--board [--expand]|--board-json] [--all-sessions]
 //                                    状態別に一覧 (返事待ち/実行中/要確認/依頼中/起動可能/ブロック中/inbox/タスク外 session)
 //                                    --board-json は GUI・--board が描く一覧のビューモデル (区分・並び・状態ラベル・補足・起動可否を CLI が組み立てる):
 //                                    {today, structure: [{title, collapsed, rows}], sessions: [row]}。structure は「構造全体」(区分 → epic と子)、
@@ -69,7 +69,8 @@
 //                                    直後に起動可能になったタスクと done 候補の epic を表示し、タスクの repo ルートで
 //                                    delete_git_merged_branch.sh を実行して merge 済み branch と worktree を片付ける
 //                                    (cwd が worktree 内なら実行せず案内のみ)
-//   claude-task launch-spec <id>     起動仕様を JSON で出力 {id, dir, session_name, worktree, model, prompt}。dir は本体 repo のルート。
+//   claude-task launch-spec <id>     起動仕様を JSON で出力 {id, dir, session_name, worktree, model, prompt}。dir は本体 repo のルート
+//                                    (work 以外と git 外の dir では worktree 指示なし)。/hadou <n> (内部で /delegate task:) はこれをそのまま使う
 //   claude-task spawn --name N --dir D [--model alias] [--task T-n] [--session-id UUID] [--backend tmux|t3] -- <prompt>
 //                                    session を backend (tmux window / T3 Code thread) で起動し、1 行の JSON を出す。
 //                                    {"backend":"tmux","name","target":"<session>:<@window>.<%pane>"} または
@@ -99,7 +100,6 @@
 //                                    移動先が無ければ理由を出して終了コード 1
 //   claude-task session-name <title> 作業名から session 名を生成。空や長すぎる名前には UTC のミリ秒付き日時を使う。
 //   claude-task worktree-name <id> [slug]  内容に沿った worktree 名を返す。名前の重複時は UTC のミリ秒付き日時を足す。
-//                                    (work 以外と git 外の dir では worktree 指示なし)。/hadou <n> (内部で /delegate task:) はこれをそのまま使う
 //   claude-task prs [--close] [<id>]
 //                                    未完了タスクの PR の状態を gh で取得して JSON で出す (チーム運用に依存しない事実だけ):
 //                                    タスクごとに {id, title, session_name, live, all_merged, prs: [{ref, url, state, merged, draft, ci (pass|fail|pending|none),
@@ -168,9 +168,8 @@
 //   claude-task statusline           statusLine 用。stdin の JSON の session_id から担当タスクを 1 行で出す (タスク外は session 名)
 
 
-// Node 版の方針: bash + jq 版 (bin/claude-task) と同じ入出力・ファイル形式・ロックを保ったまま、外部コマンドの起動を
-// git / gh / tmux / t3 / ps など本当に要るものだけに減らす (bash 版は jq を 1 回の ls で 100 回以上起動していた)。
-// jq の意味論 (ソート順・// ・文字列のコードポイント単位の扱い・数値の出力) はここで再現する。
+// 方針: 外部コマンドの起動は git / gh / tmux / t3 / ps など本当に要るものだけにする (一覧は GUI と statusline が頻繁に呼ぶ)。
+// タスクのファイルは jq でも読める形を保ち、jq の意味論 (ソート順・// ・文字列のコードポイント単位の扱い・数値の出力) はここで再現する。
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -184,7 +183,7 @@ const env = process.env;
 const HOME = env.HOME || os.homedir();
 
 // 通知のクリック (terminal-notifier の -execute) や GUI、hook から呼ばれると PATH が最小限で、tmux / gh / t3 が見つからない。
-// 通知クリックが tmux の focus に失敗して PR の URL にフォールバックしていたのはこれが原因。よくある置き場を PATH の末尾に足す
+// よくある置き場を PATH の末尾に足す
 // (env は process.env と同じ参照なので、spawn した子プロセスにも効く。既に PATH にあるものは優先順を変えない)
 {
   const have = new Set((env.PATH || '').split(':'));
@@ -193,7 +192,7 @@ const HOME = env.HOME || os.homedir();
 }
 
 const CLAUDE_DIR = env.CLAUDE_CONFIG_DIR || `${HOME}/.claude`;
-// 個人ローカルの設定 (git 管理外。org 固有の値を置く: workRunner と、dotfiles-privacy の確認が使う privacyTermsDeny)。テンプレートは dotfiles の claude/local.json
+// 個人ローカルの設定 (git 管理外。org 固有の値を置く)。テンプレートは dotfiles の claude/local.json
 const LOCAL_CONFIG = env.CLAUDE_LOCAL_CONFIG || `${CLAUDE_DIR}/local.json`;
 const TASKS_DIR = `${CLAUDE_DIR}/plans/.tasks`;
 const SESSIONS_DIR = `${CLAUDE_DIR}/sessions`;
@@ -442,7 +441,7 @@ function checkDate(key, val) {
 }
 
 // ---------------------------------------------------------------------------
-// 書き込みロック (mkdir はアトミック。bash 版と相互排他する)。古いロック (60秒超) は残骸とみなして奪う
+// 書き込みロック (mkdir はアトミック)。古いロック (60秒超) は残骸とみなして奪う
 // ---------------------------------------------------------------------------
 // 終了時の後始末は外し忘れの保険。自分が持っているロックだけを外す (返した後に他のプロセスが取ったロックは消さない)
 let lockHeld = false;
@@ -3557,10 +3556,9 @@ function lsTable(e) {
 }
 
 async function cmdLs(args) {
-  let all = false, json = false, slack = false, board = false, boardJson = false, allSessions = false, expand = false;
+  let json = false, slack = false, board = false, boardJson = false, allSessions = false, expand = false;
   for (const a of args) {
     switch (a) {
-      case '--all': all = true; break;
       case '--json': json = true; break;
       case '--slack': slack = true; break;
       case '--board': board = true; break;
@@ -3573,10 +3571,10 @@ async function cmdLs(args) {
   if (json || board || boardJson) env.ENRICH_THREADS = '1';
   // repo 名は --json / --board / 表で使う (--slack は使わないので git を呼ばない)
   const e = await enriched({ repos: slack && !json && !board && !boardJson ? 'none' : 'all' });
-  e.tasks = e.tasks.filter(t => all || (t.status !== 'done' && t.status !== 'dropped'));
+  e.tasks = e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped');
   if (json) { out(toJSON(e)); return; }
   if (board || boardJson) {
-    // ビューモデルは開いたタスクだけから作る (--all は無視)。最後の応答時刻は生きた session の transcript 末尾から求める
+    // ビューモデルは開いたタスクだけから作る。最後の応答時刻は生きた session の transcript 末尾から求める
     const model = boardModel(e, allSessions, boardResponses(e, allSessions));
     if (boardJson) out(toJSON(model, false));
     else out(boardMd(model, expand).join('\n'));

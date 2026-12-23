@@ -2,7 +2,7 @@
 name: delegate
 description: backend (tmux window か T3 Code の thread) で新しい名前付き Claude Code session を起動してプロンプトを渡す。起動処理は claude-task に集約されている。別の作業を他 session に切り出したいとき、並行して進めたいサブタスクがあるときに使う。
 argument-hint: "[task: T-<n>] [backend: tmux|t3] [dir: <path>] [model: <alias>] <渡したい指示文>"
-allowed-tools: Bash(tmux *), Bash(claude-task *)
+allowed-tools: Bash(tmux *), Bash(claude-task *), Bash(jq *), Bash(sleep *)
 model: sonnet
 ---
 

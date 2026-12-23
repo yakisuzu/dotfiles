@@ -2,7 +2,7 @@
 
 > このドキュメントは plan 運用システムを変更する時に読む。通常セッションで読む必要はない。
 
-対象コンポーネント: `claude/rules/planning.md` / `claude/hooks/plan-index.sh` / `claude/hooks/init-session.sh`。
+対象コンポーネント: `claude/rules/planning.md` / `claude/hooks/plan-index.sh` / `claude/hooks/init-session.sh` / `claude/hooks/cleanup-active-plan.sh`。
 
 ## 1. resume ではなく検索 (Search Instead of Resume)
 

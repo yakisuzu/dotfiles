@@ -7,7 +7,7 @@
 
 ## Behavior
 
-- **Improvements**: 運用や設計の改善は skills / CLAUDE.md / rules に反映する。memory には個人/一時情報のみ残す。ツール共通の内容は `agents/AGENTS.md` に書く
+- **Improvements**: 運用や設計の改善は skills / CLAUDE.md / rules に反映する。memory には個人/一時情報のみ残す
 
 ## Worktree Rule
 

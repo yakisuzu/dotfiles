@@ -24,11 +24,12 @@ agents/ (AGENTS.md と docs)、claude/CLAUDE.md、claude/rules/、claude/skills/
 
 ## 進め方
 1. \`git status\` を見る。自分が入れていない未コミットの変更があるファイルには触れない。
-2. 見直して直す。人が差分を読み切れる量 (目安は 300 行) に収め、効果の大きいものから直す。残りは次の週に回す。
-3. t3/workflows/ のファイルを直したら、その workflow の version を 1 つ上げる。
-4. 人に聞くのは、実装・設計文書・既存の決まりのどれからも答えが出ず、選び方で運用が変わるものだけにする (多くて 3 件)。食い違いのうち、実装か、ほかの複数の文書がどちらかに揃っているものは、そちらに揃えて直し、直したことに含める。
-5. agents/docs/dotfiles-privacy.md の確認を通し、自分の変更だけを 1 つの commit にする。push はしない。前の週の見直しの commit が未 push のまま一番上にあれば、それにまとめる。ほかの commit は書き換えない。
-6. この thread の最後に、直したことと理由、決めてほしい案 (今の決まり・案・理由) を書く。
+2. 書きすぎを削る。読まれる頻度の高いものから 1 組選び (毎回読み込まれる AGENTS.md・CLAUDE.md・rules/ → skill → 定期実行の依頼文 → 設計文書の順。同じ段では大きいものから。この見直しの commit を git log で見て、最近選んだものは後に回す)、書きすぎの観点だけで通して読み、該当する文を削る。監査が修正前と比べて確かめるので、削りすぎを恐れて残さない。削らないと決めたときは、理由を最後の報告に書く。選んだ文書と、前後の文字数を commit message に書く。
+3. ほかの観点で範囲全体を見直して直す。人が差分を読み切れる量 (目安は 300 行) に収め、効果の大きいものから直す。残りは次の週に回す。
+4. t3/workflows/ のファイルを直したら、その workflow の version を 1 つ上げる。
+5. 人に聞くのは、実装・設計文書・既存の決まりのどれからも答えが出ず、選び方で運用が変わるものだけにする (多くて 3 件)。食い違いのうち、実装か、ほかの複数の文書がどちらかに揃っているものは、そちらに揃えて直し、直したことに含める。
+6. agents/docs/dotfiles-privacy.md の確認を通し、自分の変更だけを 1 つの commit にする。push はしない。前の週の見直しの commit が未 push のまま一番上にあれば、それにまとめる。ほかの commit は書き換えない。
+7. この thread の最後に、直したことと理由、決めてほしい案 (今の決まり・案・理由) を書く。
 
 最後に {text, commit, proposals} を返す。text は直したことの要約を 1 文、commit は作った commit の短い hash (直すものが無ければ空)、proposals は決めてほしい案を 1 件 1 文 (無ければ空の配列)。人への通知は workflow が出す。
 `;
@@ -50,7 +51,7 @@ Skill \`organize-config\` の「直しの監査」に従います。差分は \`
 
 export const instructions = T3.workflow(
   "確かめる-指示の見直し",
-  { version: 3, payload: T3.Tick, triggers: [T3.every("1 hour")], concurrency: 1 },
+  { version: 5, payload: T3.Tick, triggers: [T3.every("1 hour")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours(10)) return yield* T3.skip("平日 10〜23 時以外は動かさない");
     const project = yield* cli("設定を読む", `python3 -c 'import json,os;print((json.load(open(os.path.expanduser("~/.claude/local.json"))).get("lanes") or {}).get("project",""))'`);

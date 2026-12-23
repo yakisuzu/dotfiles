@@ -4,7 +4,6 @@ dotfiles にコミットする前に行う。規則本体は `agents/AGENTS.md` 
 
 ## 手順
 
-- dotfiles 配下のファイルを編集・新規作成する際、コミット前に org 名・repo 名などの固有名詞が紛れていないか確認する
 - `~/.claude/CLAUDE.local.md`・`~/.claude/local.json` など個人ローカル専用ファイル (gitignore 対象で dotfiles にコミットされない実データ) はこの規則の対象外。PJ 固有情報を記載してよい
 - dotfiles 配下にテンプレートとして置く `claude/CLAUDE.local.md`・`claude/local.json` は空のテンプレートのまま維持し、実データ (org 名・repo 名) を書き込まない
 - 確認は「見た目で org 名っぽいか」の目視判断だけに頼らない。`~/.claude/local.json` の `privacyTermsDeny` (org 名・repo 名・製品名・顧客名の配列。一般名詞に紛れる社内コードネームを含む) を対象に、変更差分を `claude-privacy-terms scan` に通して一致がないか機械的に確認する。照合は単語単位・大文字小文字無視で、語の中の `*` は任意の文字列 (英数字・`_`・`-`) に一致する。一致した行が出たら (exit 1) 直す
