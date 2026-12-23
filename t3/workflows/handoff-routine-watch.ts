@@ -1,6 +1,6 @@
 // 人に渡す (ルーチンの見回り): クラウドのルーチンの最新の実行結果を見て、失敗と人の確認が要るものだけを通知する
 // 見回りの結果を置くページ・対象から外すルーチン・agent を動かす場所は git 外の設定 (local.json の routineWatch) から読む
-import { cli, workHours } from "./_lib.ts";
+import { cli, MODEL, workHours } from "./_lib.ts";
 
 const Config = Schema.Struct({ project: Schema.String, artifact: Schema.String, exclude: Schema.Array(Schema.String) });
 
@@ -38,14 +38,14 @@ const watchInstructions = (c: typeof Config.Type) => `
 
 export const routineWatch = T3.workflow(
   "人に渡す-ルーチンの見回り",
-  { version: 1, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
+  { version: 3, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours(10)) return yield* T3.skip("平日 10〜23 時以外は動かさない");
     const raw = yield* cli("設定を読む", `python3 -c 'import json,os;print(json.dumps(json.load(open(os.path.expanduser("~/.claude/local.json"))).get("routineWatch") or {}))'`);
     const conf = Schema.decodeUnknownOption(Config)(JSON.parse(raw));
     if (Option.isNone(conf)) return yield* T3.skip("local.json に routineWatch の設定が無い");
     const said = yield* T3.agent("ルーチンを見回る", {
-      project: conf.value.project, title: "ルーチンの見回り", brief: watchInstructions(conf.value), returns: Schema.String, timeout: "25 minutes",
+      project: conf.value.project, title: "ルーチンの見回り", model: MODEL.classify, brief: watchInstructions(conf.value), returns: Schema.String, timeout: "25 minutes",
     });
     yield* T3.title(`見回り: ${said.value.split("\n")[0]}`);
     return said.value;

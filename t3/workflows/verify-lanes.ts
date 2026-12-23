@@ -1,6 +1,6 @@
 // 確かめる (見張り): レーンと定期実行を見張る。手が要るものがあるときだけ調整役の agent を起動して動かし、人に知らせるもの (PR が ready になった等) は Mac 通知する
 // 何を拾うか・渡し直しは `claude-task lanes` が決める。変化が無い回は agent を起動しない。常に有効 (限定解除中は時間帯も問わない)
-import { cli, limitReleased, workHours } from "./_lib.ts";
+import { cli, limitReleased, MODEL, workHours } from "./_lib.ts";
 
 const Take = Schema.Struct({
   text: Schema.String, handle: Schema.Array(Schema.String), limit_release: Schema.Boolean, project: Schema.String, launch: Schema.Number,
@@ -35,7 +35,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 
 export const lanes = T3.workflow(
   "確かめる-見張り",
-  { version: 5, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
+  { version: 6, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
     // 点検そのものが動かないと自己修正も始まらないので、ここだけは claude-task を使わずに人へ知らせる
@@ -50,7 +50,7 @@ export const lanes = T3.workflow(
     if (!t.handle.length) return t.text;
     if (!t.project) return `${t.text}\n調整役を動かせない (local.json に lanes.project が無い)\n${t.handle.join("\n")}`;
     // 失敗しても run を止めない。ack しないので、次の回以降に渡し直される
-    const r = yield* T3.agent.try("レーンを調整する", { project: t.project, title: "レーンの調整", brief: brief(t), returns: Schema.String, timeout: "25 minutes" });
+    const r = yield* T3.agent.try("レーンを調整する", { project: t.project, title: "レーンの調整", model: MODEL.judge, brief: brief(t), returns: Schema.String, timeout: "25 minutes" });
     if (r.outcome !== "done") return `${t.text}\n調整役が終えられなかった (渡し直す): ${r.reason}`;
     yield* cli("調整済みにする", "claude-task lanes --ack");
     yield* T3.title(`見張り: ${r.value.split("\n")[0]}`);

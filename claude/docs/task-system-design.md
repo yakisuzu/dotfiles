@@ -105,6 +105,9 @@
   - 状態はファイルに置き、引数にしない。手動の `/bankai` と定期実行の解放・回収が同じ状態を読むので、session を開いておかなくても回り続ける。
   - 確認待ちに数えるのは、人の答えを待っていると分かるもの (聞き返し中、「回収: 人に残した」、repo ごとの点検の要確認) だけ。依頼しても進まないだけの作業は枠に残す。利用上限で落ちた session を確認待ちとみなすと、代わりを起動しては落とすことを繰り返すため。上限が戻れば回収が続きを頼む。
 - **見張りと調整は workflow が常に行い、bankai は始める合図だけ**: 検知 (`claude-task lanes`) は機械的に行い、手が要るときだけ workflow が調整役の agent を新しい thread で起動する。止まった理由を読んで次の一手を具体的に頼むのは LLM の仕事だが、特定の session に親をさせると、その session が閉じるか利用上限で落ちたときに全体が止まるため。調整役が落ちたら 30 分以上あけて渡し直す。調整役は実装・merge・仕組みの編集をしない (不具合は下の自己修正に積む)。人への通知は、PR が ready になったとき・確認待ち (回収が出す)・人の対応が要る不具合の 3 つ。
+- **監視の agent はモデルを必ず指定する** (`t3/workflows/_lib.ts` の `MODEL`): 指定しないと T3 の既定で動き、回によってモデルが変わる。決まった結果を書くだけのもの (PR 一覧の書くだけの回) は haiku、人に知らせるかの分類 (ルーチンの見回り) は sonnet、間違えると損が大きい判断 (見ずに merge してよいか、止まった原因) は opus。分類を haiku にしないのは、見逃しは少ないが余計に人へ回す数が増え、次の方針に合わないため。
+- **人の確認は少ないほど早く回る**: 監視や仕分けで見逃しと余計な確認のどちらかを選ぶときは、余計な確認が少ないほうを選ぶ。人の答えを待つ間は作業が止まり、通知が多いと本当に要るものが埋もれるため。取り消せない操作 (本番、削除、社外への公開) と、見ずに merge してよいかの判断には当てはめない。
+- **古い一時停止は見張りが取り消す**: T3 は、終わっていない run がある版を新しい定義に入れ替えない。利用上限で落ちた回が一時停止で残ると、workflow を編集しても黙って古い版で動き続けるため、後の回が成功していれば取り消す。
 - **空いた枠は見張りも埋める**: 解放は 10 分ごとなので、まとめて終わると枠が空く。5 分ごとの見張りが、起動できる作業があればその場で起動する。二重に起動しないよう、起動は lock で 1 つずつにする。補充は解放が行う。
 - **自己修正**: 見張りが見つけた仕組みの不具合は、`claude-task repair` で優先度 1 の復旧タスクにして、同じサイクルで直す。
   - 優先度 1 なので枠に関係なく起動する。限定解除の範囲にも左右されない (仕組みの repo は範囲の外にあることが多いため)。
@@ -138,7 +141,8 @@
 - **移動 (locate)**: `claude-task locate <T-n>` が移動先の候補を JSON 配列で返す。生きている session を優先し、順序設定 (`CLAUDE_TASK_BACKENDS`) は同条件のときだけ使う。tmux は `target`、T3 は `link` (T3 内の返信に `[タイトル](t3-thread://...)` と書くと押して移動できる。thread は tmux の window ではないので `tmux select-window` では行けない)。`ls --json` には `t3_thread_id` / `t3_link` と、移動先を 1 つにした `locator` (タスクは locate の先頭と同じ。移動できなければ null) が付く。タスク外・完了済みの session の `locator` は、registry の tmux か、T3 Code の session ならプロセスの環境変数 `T3CODE_THREAD_ID` (`ps eww`。t3-code の session だけを対象に 1 回で引く) から求める。タスクの `locator` も同じ定義に揃え、紐付いた session が生きた T3 Code の session なら、記録済みの `t3_thread_id` が空でも食い違っていても、プロセスの `T3CODE_THREAD_ID` を優先する (T3 の session の中で `add` / `adopt` したタスクは thread id が空のまま link されることがあり、記録値だけに頼ると移動先が無いと判定され、行を押すと新しい thread が立って session がタスクから外れる)。
 - **thread id の記録**: `claude-task link <id> <session_id> [name] [t3_thread_id]` は thread id を渡されたとき `t3_thread_id` にも記録する (SessionStart hook は `T3CODE_THREAD_ID` を渡す。引数省略時は自分自身の session を link するときだけ環境変数を使い、`adopt` は対象 session のプロセスから引く。他の session を link するときに呼び出し元の thread を取り違えない)。session が終了しても thread への移動先が残る。
 - **移動の実行 (focus)**: `claude-task focus <T-n | session_id>` (または起動直後用の `--tmux <target>`) が locator を引いて移動する。tmux は select-window / select-pane を行い、最後に操作した client をその session に切り替えて、client の tty と pid を JSON で返す。T3 は何も操作せずリンクを返す (開くのは呼び出し側)。端末アプリの前面化や URL を開く処理は GUI など呼び出し側の仕事で、tmux の組み立てと registry の読み取りは CLI に一本化した。
-- **起動モデルは種別で決める**: `launch-spec` が `model` を返す (作業・依頼=sonnet / 分析=fable / epic=opus)。分析は結論の質が成果物そのもので広い視点が効き、件数も少ない。epic は振り分けと進捗管理の堅実さが要る。作業は件数が多くコストを抑える。delegate と GUI はこの値を使い、`model:` の明示だけが上書きする。
+- **起動モデルは種別で決める**: `launch-spec` が `model` を返す (作業・依頼=sonnet / 分析・epic=opus)。分析は結論の質が成果物そのもので広い視点が効き、件数も少ない。epic は振り分けと進捗管理の堅実さが要る。作業は件数が多くコストを抑える。delegate と GUI はこの値を使い、`model:` の明示だけが上書きする。
+- **モデルの fallback は settings で決める**: `claude/settings.base.json` の `fallbackModel` を `["opus", "fable"]` にし、起動コマンドには渡さない。`t3 thread start` に fallback の指定が無く、settings なら tmux と T3 の両方に効くため。主モデルと同じ候補は飛ばされるので、opus で起動すれば fable へ、fable で起動すれば opus へ落ちる。種別ごとのモデルを変えるときは `modelForType` だけを変えればよい。sonnet の session も混雑時は opus に落ちる。利用上限 (rate limit) では切り替わらない。
 - resume/compact 時は `claude-task id-of-session` で逆引きし、担当タスクを再注入する (adopt 済み session も対象)。
 - SessionEnd では何もしない。session が消えた running タスクは `ls` の「要確認」に出し、done にするかは人が決める。
 - statusLine は `claude-task statusline` が stdin の `session_id` から担当タスクを引き、`line` (`ls --board` と同じ状態判定) の 1 行を出す。表示用に summary / next を別ファイルへ保存する案は、claude-task とずれる二重管理になるため採らない (表示はすべて既存の保存値と導出値から作る)。

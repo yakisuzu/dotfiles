@@ -1,7 +1,7 @@
 // 人に渡す (PR 一覧): 自分の ready の PR を「次にすること」で分けてページに出し、新しく動けるようになったものを通知する
 // 集める・分ける・知らせる相手を選ぶのは `claude-pr-board`。LLM の agent が決めるのは「見なくてもマージしてよさそうか」「残る確認はマージ前か後か」「先に merge すべき PR」だけで、変化が無い回は agent を起動しない
 // ページの中身は t3/pages/status-board.html。検索条件と、結果を置くページは git 外の設定 (local.json の prBoard) から読む
-import { cli, workHours } from "./_lib.ts";
+import { cli, MODEL, workHours } from "./_lib.ts";
 
 const Config = Schema.Struct({ project: Schema.String, artifact: Schema.String });
 const Plan = Schema.Struct({ changed: Schema.Boolean, judge: Schema.Number, text: Schema.String });
@@ -72,7 +72,7 @@ export const prBoard = T3.workflow(
     yield* T3.title(`PR 一覧: ${plan.text}`);
     if (!plan.changed) return `変化なし (${plan.text})`;
     const said = yield* T3.agent("PR を判断してページに書く", {
-      project: conf.value.project, title: "PR 一覧の更新", brief: boardInstructions(conf.value, plan.judge), returns: Done, timeout: "25 minutes",
+      project: conf.value.project, title: "PR 一覧の更新", model: plan.judge ? MODEL.judge : MODEL.write, brief: boardInstructions(conf.value, plan.judge), returns: Done, timeout: "25 minutes",
     });
     yield* T3.title(`PR 一覧: ${said.value.ok ? "" : "更新できず: "}${said.value.text.split("\n")[0]}`);
     // 終えられなかった回を「完了」に紛れさせない

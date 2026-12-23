@@ -46,6 +46,7 @@
     ]
   },
   "language": "japanese",
+  "fallbackModel": ["opus", "fable"],
   "effortLevel": "high",
   "autoUpdatesChannel": "stable",
   "tui": "fullscreen",

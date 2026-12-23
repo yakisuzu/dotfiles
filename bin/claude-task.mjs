@@ -1123,7 +1123,8 @@ function cmdAdopt(args) {
 // session 名・worktree 名・起動仕様
 // ---------------------------------------------------------------------------
 // 種別ごとの起動モデルの既定 (claude --model に渡す alias)。ユーザーの明示 (model:) は呼び出し側が優先する
-function modelForType(t) { return t === 'analysis' ? 'fable' : t === 'epic' ? 'opus' : 'sonnet'; }
+// 混雑などで使えないときの fallback は claude/settings.base.json の fallbackModel が決める
+function modelForType(t) { return t === 'analysis' || t === 'epic' ? 'opus' : 'sonnet'; }
 
 // 作業名からタスク番号・URL・メール・メンション・issue 番号・空の [] ・制御文字を除く
 function workTitle(title) {
@@ -1983,6 +1984,17 @@ function brokenWorkflows() {
   }
   return [...latest.values()].filter(x => ['failed', 'paused'].includes(x.status));
 }
+// 一時停止のまま残った定期実行のうち、後の回が成功したものを取り消す。T3 は、終わっていない run がある版を新しい定義に入れ替えない (警告は T3 のログにしか出ない)
+// ため、残すと workflow の編集が反映されなくなる。時間で起動した回だけを対象にする (1 件ごとの片付けなどは、後の回が代わりにならない)。
+// 起動のきっかけは t3 の CLI に出ないので、予約 (bookedRun) と同じく T3 の DB を読み取り専用で引く。読めなければ何もしない
+function cancelStaleRuns() {
+  const bin = t3Bin(), db = `${env.T3CODE_HOME || `${HOME}/.t3`}/userdata/statev2.sqlite`;
+  if (!bin || !isFile(db)) return 0;
+  const r = run('sqlite3', ['-readonly', '-cmd', '.timeout 2000', db, `SELECT run_id FROM workflow_runs p WHERE status = 'paused' AND idempotency_key LIKE '%/every:%'
+    AND EXISTS (SELECT 1 FROM workflow_runs n WHERE n.workflow = p.workflow AND n.status = 'completed' AND n.idempotency_key LIKE '%/every:%' AND n.started_at > p.started_at)`]);
+  if (r.code !== 0) return 0;
+  return r.stdout.split('\n').filter(x => /^[0-9a-f]+$/.test(x)).filter(x => run(bin, ['workflow', 'cancel', '--reason', '後の回が成功したので取り消した', x]).code === 0).length;
+}
 // 前回 (w) からの変化を集める
 async function laneEvents(w, mode) {
   const p = await dispatchPlan(slotsOf(mode), mode);
@@ -2039,6 +2051,7 @@ async function cmdLanes(args) {
   let w = { lanes: {}, seen: {}, handle: [], taken_at: 0, mode: false };
   try { w = { ...w, ...readJson(laneWatchFile()) }; } catch { /* 初回 */ }
   if (op === '--ack') { writeJsonAtomic(laneWatchFile(), { ...w, handle: [], taken_at: 0 }); out('済み'); return; }
+  const stale = cancelStaleRuns();
   const nowe = epochNow(), r = await laneEvents(w, mode);
   if (w.mode && !mode) r.notices.push({ id: '', title: '限定解除が終わった', msg: '通常の卍解に戻りました。確認待ちはこれから通知します', url: '' });
   const pending = unique([...w.handle, ...r.handle]);
@@ -2046,7 +2059,7 @@ async function cmdLanes(args) {
   writeJsonAtomic(laneWatchFile(), { lanes: r.lanes, seen: r.seen, handle: pending, taken_at: give ? nowe : pending.length ? w.taken_at : 0, mode: !!mode });
   let project = '';
   try { project = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).lanes?.project ?? ''; } catch { /* 未設定 */ }
-  const text = `枠 ${r.used}/${r.slots}${pending.length ? `、手が要る ${pending.length} 件${give ? '' : ' (調整役の結果待ち)'}` : ''}${r.notices.length ? `、通知 ${r.notices.length} 件` : ''}`;
+  const text = `枠 ${r.used}/${r.slots}${pending.length ? `、手が要る ${pending.length} 件${give ? '' : ' (調整役の結果待ち)'}` : ''}${r.notices.length ? `、通知 ${r.notices.length} 件` : ''}${stale ? `、古い一時停止を取り消し ${stale} 件` : ''}`;
   out(toJSON({ text, handle: give ? pending : [], notices: r.notices, limit_release: !!mode, project, launch: r.launch }));
 }
 
