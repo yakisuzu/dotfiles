@@ -90,7 +90,7 @@ claude-task の小回りの操作 (積む・番号指定で起動する) を担�
 2.6. **お客さん名 (`--customer`) と概要 (`--summary`) を決める** (Slack 報告は「お客さん名: 概要」で出る):
    - customer: 依頼文・issue に出てくるお客さん名 (「〇〇様」)。脆弱性・インフラ・CI など特定のお客さんに紐づかない作業は `全体`。分からなければ **空** (Slack では「未確認」と出る。推測で埋めない)
    - summary: 機能単位の概要 (親 issue / ストーリーの名前に相当、20 字程度)。epic には必ず付ける (Slack の段落見出しになる)。epic の子には不要 (Slack では epic 単位にまとまる)。epic に属さないタスクで、同じ機能を複数タスクに分けた場合は同じ summary にする。複数タスクに分かれる機能なら summary で揃えるより epic を作るのを優先する
-3. **重複確認**: `claude-task ls --all --json | jq -r '.tasks[] | select(.status != "done" and .status != "dropped") | "\(.id)\t\(.title)"'` を見て、同じ内容の未完了タスクがあれば追加せず既存 ID を報告する (内容を足したいなら `claude-task log <id> <追記>`)
+3. **重複確認**: `claude-task ls --json | jq -r '.tasks[] | "\(.id)\t\(.title)"'` (未完了のタスクだけが出る) を見て、同じ内容の未完了タスクがあれば追加せず既存 ID を報告する (内容を足したいなら `claude-task log <id> <追記>`)
 4. **追加**:
    ```bash
    claude-task add --type <analysis|work|request|epic> [--parent T-<n>] [--dir <dir>] [--priority <1-4>] [--customer <名前|全体>] [--summary <概要>] [--blocked-by T-1,T-2] [--waiting-on <相手・URL>] [--start-on YYYY-MM-DD] [--hold-until YYYY-MM-DD] --body "<自己完結した依頼文>" -- "<title>"

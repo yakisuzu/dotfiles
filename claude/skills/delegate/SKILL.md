@@ -76,7 +76,7 @@ name は受け付けない。session の名前は作業内容から決める。
 
    - 完了通知が欲しい場合は `SendMessage` の `notify_when_idle: true` を該当 session 宛てに張る (`/hadou <n>` 経由の起動では hadou 側が張る)。
 
-## Non-goals (現時点)
+## Non-goals
 
 - 依存関係・残タスクの管理 — `claude-task` に委ねる。このスキルは起動だけ。
 - worktree の自動作成 — `/wt` skill に委ねる。このスキルは `dir:` を受け取るだけ。

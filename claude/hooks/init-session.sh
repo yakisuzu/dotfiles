@@ -1,11 +1,14 @@
 #!/bin/bash
 #
-# SessionStart hook: セッションID記録 + active plan復元
+# SessionStart hook
 #
 # 1. PID→session_id マッピングを保存（tmux等の外部ツール参照用）
-# 2. compact時にactive planの内容をコンテキストに注入
+# 2. 担当タスク (claude-task) に session を紐付け、完了手順を注入
+# 3. 古い追跡ファイルと、未変更の worktree の残骸を掃除
+# 4. compact時はactive planの内容を注入。それ以外は plan INDEX を再生成し、INDEX・他 session の active plan・未整理の件数を出す
 #
-# 設計思想: dotfiles/claude/docs/plan-system-design.md を読んでから変更すること。
+# 設計思想: plan は dotfiles/claude/docs/plan-system-design.md、タスク紐付けと worktree の掃除は
+# dotfiles/claude/docs/task-system-design.md を読んでから変更すること。
 #
 set -euo pipefail
 
