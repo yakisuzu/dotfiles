@@ -1,9 +1,9 @@
 ---
 name: organize-config
-description: 新しい rule / skill / CLAUDE.md 追記・ガイダンスを書く前の配置先クイック判定 (個人の dotfiles か、チーム共有の plugin / repo か) を行う。rule や skill を作成・移動しようとする場面で自動適用される。また、現在の repo の CLAUDE.md / rules / skills / hooks / scripts の配置を分析し、ベストプラクティスに基づく再編成を提案する (audit / migrate / init は明示起動)。
+description: rule / skill / AGENTS.md / CLAUDE.md / 設計文書を書く・直すときの決まり (経緯やログを書かない、など) と、新しく書く前の配置先クイック判定 (個人の dotfiles か、チーム共有の plugin / repo か)。これらを作成・編集・移動しようとする場面で自動適用される。また、現在の repo の CLAUDE.md / rules / skills / hooks / scripts の配置を分析し、ベストプラクティスに基づく再編成を提案する (audit / migrate / init は明示起動)。review は、書かれた指示の中身を見直して直す。
 user-invocable: true
 allowed-tools: Read, Glob, Grep, Bash, Write, Edit, Agent
-argument-hint: "[audit|migrate|init] [team|personal]"
+argument-hint: "[audit|migrate|init|review] [team|personal]"
 ---
 
 # Organize Config Skill
@@ -15,6 +15,7 @@ Claude Code の設定 (CLAUDE.md / rules / skills / hooks / scripts) を分析�
 - `/organize-config audit [team|personal]` -- 現在の設定を分析し、改善提案を出力する
 - `/organize-config migrate [team|personal]` -- 分析結果に基づきファイルの移動・分割を実行する
 - `/organize-config init [team|personal]` -- 新規リポジトリ向けの最小構成を生成する
+- `/organize-config review [<範囲>]` -- 書かれた指示の中身を Writing Rules と下の「review mode」の観点で見直し、直す
 
 引数なしのデフォルトアクションは `audit`。第2引数なしの場合のモードは下記 Step 0 で判定する。
 
@@ -304,10 +305,32 @@ settings.json の編集 (permissions, hooks の接続, env) は手編集では�
 
 テンプレートの内容はリポジトリの言語・フレームワークを自動検出して調整する。
 
+#### `review` mode
+
+指示の中身を見直す。配置の分析 (`audit`) とは別で、Step 0〜3 は行わない。範囲の指示が無ければ、AGENTS.md / CLAUDE.md・rules・skills・設計文書・定期実行の依頼文を対象にする。外から同期される skill (`skills/synced/` など) は除く。
+
+範囲の文書をすべて読み、実物 (コマンドの実装、設定、ほかの文書) と照らして次を探す:
+
+1. **Writing Rules に反する記述**
+2. **実物とのずれ**: 無くなったコマンド・ファイル・設定への参照、既定値や挙動の食い違い
+3. **矛盾**: 別の文書と逆のことを言っている、例外の範囲がかみ合わない
+4. **重複**: 同じ決まりが複数の場所にある。読まれる場面に近い 1 か所を正とし、ほかは参照にする
+5. **効いていない指示**: 読み手が次の行動を決められない、いつ当てはまるか分からない、どの session にも読み込まれない場所にある
+6. **余計な量**: 毎回読み込まれる文書 (AGENTS.md / CLAUDE.md / rules) にある、特定の場面だけの手順
+
+直し方:
+
+- 意味が変わらない直し (上の 1・2・4・6 の大半) は直す。書き足すより、削る・まとめるを優先する。言い回しの好みだけの変更はしない
+- 決まりの意味が変わるもの (方針、歯止め、権限、確認の取り方、実装からも他の文書からも正が決まらない矛盾) は直さず、案と理由を報告に挙げる
+- 直す理由を、実物か文書の該当箇所で示せないものは直さない。直すものが無ければ、無いと報告して終える
+
 ## Writing Rules
 
 - **言語**: 英語と日本語で Claude の理解度・skill マッチング精度・token 効率に意味のある差はない。チームが使う言語を選ぶこと。プロジェクト内では一貫させる
 - いかなる設定ファイルでも絵文字を使わない
+- **対象**: skill、rules、AGENTS.md / CLAUDE.md、設計文書、定期実行の依頼文、コードのコメント
+- **ログを書かない**: 今の決まりと手順、その理由だけを現在形で書く。経緯 (「〜を廃止した」「以前は〜」「〜ことがあった」)、確認した日付、自分たちの計測や検証の結果は、commit message・PR・plan (`research-*.md`) に書く。commit の前に、追加した行にこれらが残っていないか確かめる。外部の資料の数字は、根拠として出典つきで引用してよい
+- **理由は決まりの隣に短く**: 理由が無いと、当てはまらない場面を読み手が判断できない。却下した案は、また提案されそうなものだけ、理由を現在形で書く
 - **How-to のみ**: skill には手順と判断基準だけを書くこと。調査結果、現状のまとめ、コードと同期し続ける必要がある repo 固有データは絶対に書かない。そうしたデータは source of truth から乖離し、skill の品質を静かに劣化させる。repo の状態は常に実行時に動的に収集する。普遍的なガイドラインや閾値 (公式ドキュメントの数値等) は判断基準 (どう判定するか) として書いてよい。
 
 ## Best Practice Reference

@@ -2,11 +2,12 @@
 import { execFile } from "node:child_process";
 
 // agent のモデル。指定しないと T3 の既定 (そのとき選ばれているモデル) で動き、回によって変わるので、必ずどれかを指定する
-// write: 決まった結果を書くだけ / classify: 人に知らせるかの分類 (余計に人へ回さないこと) / judge: 間違えると損が大きい判断 (見ずに merge してよいか、止まった原因は何か)
+// write: 決まった結果を書くだけ / classify: 人に知らせるかの分類 (余計に人へ回さないこと) / judge: 間違えると損が大きい判断 (見ずに merge してよいか、止まった原因は何か) / top: 回数が少なく、結果がすべての session に効くもの (指示の見直し)
 export const MODEL = {
   write: { instanceId: "claudeAgent", model: "claude-haiku-5-5" },
   classify: { instanceId: "claudeAgent", model: "claude-sonnet-5-6" },
   judge: { instanceId: "claudeAgent", model: "claude-opus-5-6" },
+  top: { instanceId: "claudeAgent", model: "claude-fable-5-2" },
 };
 
 // 終了コードが 0 以外なら step を失敗にする (実行の一覧で失敗として見える)
