@@ -147,6 +147,7 @@ const GENRES = {
 };
 // どのジャンルに当てはまっても、マージ候補にしないもの
 const NEVER = ['権限・認可を変える変更 (必要な権限の宣言、拒否・許可の範囲、画面での出し分け)。今まで通っていた人やキーが拒否される、または見えなかったものが見えるため'];
+const rulesText = (extra = '') => `# マージ候補のジャンル\n${Object.entries(GENRES).map(([k, [n, d]]) => `- ${k}: ${n}。${d}`).join('\n')}${extra}\n\n# マージ候補にしないもの (ジャンルより優先)\n${NEVER.map(x => `- ${x}`).join('\n')}`;
 const OK = ['個別に了承した変更', '規則ではなく、この PR だけの了承'];
 const genreName = v => (v?.merge !== 'auto' ? '' : v.genre === 'ok' ? OK[0] : GENRES[v.genre]?.[0] ?? '');
 // 区分。上から順に最初に当たったもの
@@ -200,9 +201,11 @@ const run = {
     const judge = prs.filter(p => needs(st, p)).length, d = docOf(st, prs);
     return { changed: judge > 0 || hashOf(d) !== st.hash, judge, text: tally(d) };
   },
+  // 積む前の issue を同じ基準で見るために、claude-task が読む
+  rules() { return rulesText(); },
   todo() {
     const list = facts().prs.filter(p => needs(st, p));
-    return [`# マージ候補のジャンル\n${Object.entries(GENRES).map(([k, [n, d]]) => `- ${k}: ${n}。${d}`).join('\n')}\n- ok: 材料に「人の了承」がある PR だけ。了承した範囲を超える変更が入っていれば look\n\n# マージ候補にしないもの (ジャンルより優先)\n${NEVER.map(x => `- ${x}`).join('\n')}\n\n# 判断する PR (${list.length} 件)`, ...list.map(p => [
+    return [`${rulesText('\n- ok: 材料に「人の了承」がある PR だけ。了承した範囲を超える変更が入っていれば look')}\n\n# 判断する PR (${list.length} 件)`, ...list.map(p => [
       `\n## ${p.id}`, `${p.ref} ${p.title}`, `key: ${p.judge_key}`, `変更 ${p.lines} 行、ファイル: ${p._.files.slice(0, 25).join(', ')}${p._.files.length > 25 ? ' ほか' : ''}`,
       p.report_url ? `評価報告: ${p.report_url}` : '評価報告: なし (差分を読んで判断する)',
       ...(st.ok[p.id] ? [`人の了承: ${st.ok[p.id]}`] : []),

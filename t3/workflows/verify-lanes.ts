@@ -24,7 +24,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 - 枠が空いたまま: \`claude-task dispatch\` と \`claude-task intake\` の出力で原因を見る。起動できるなら \`claude-task dispatch --launch\`
 - 定期実行が止まった: \`t3 workflow show <run>\` で原因を見る。次の回が正常に動いているか、一時的な失敗なら何もしない (副作用のある step を二重に実行しうるので、安易に resume しない)
 - 同じタスクの log に、同じ内容の依頼 (send) が 3 回以上あって進んでいない: もう頼まず、人に知らせる
-- 仕組みの不具合 (claude-task や定期実行が誤動作している、同じ止まり方が 2 つ以上のレーンや 2 回以上の点検で起きている): 症状を回避して終わりにせず、証拠を確かめて \`claude-task repair "<不具合を 1 行>" -- "<症状・証拠 (run や出力)・再現手順・分かっている原因>"\` で自己修正に積み、\`claude-task dispatch --launch\` で始める。1 件の作業だけの事情、T3 Code や外部サービス側の問題、証拠の無い推測は積まない。repair は、まず直近の自己修正の履歴を出して止まる。症状や誤っている判定・部品が同じもの、条件違いで似た形のものがあれば \`--again T-<n>\`、無ければ \`--new\` を付けて積み直す (迷ったら --again)。2 回直しても再発していれば起動せずに積むので、そのときは人に知らせる
+- 仕組みの不具合 (claude-task や定期実行が誤動作している、同じ止まり方が 2 つ以上のレーンや 2 回以上の点検で起きている): 症状を回避して終わりにせず、証拠を確かめて \`claude-task repair "<不具合を 1 行>" -- "<症状・証拠 (run や出力)・再現手順・分かっている原因>"\` で自己修正に積み、\`claude-task dispatch --launch\` で始める。1 件の作業だけの事情、T3 Code や外部サービス側の問題、証拠の無い推測は積まない。repair は、まず直近の自己修正の履歴を出して止まる。症状や誤っている判定・部品が同じもの、条件違いで似た形のものがあれば \`--again T-<n>\`、無ければ \`--new\` を付けて積み直す (迷ったら --again)。3 回直しても再発していれば起動せずに積むので、そのときは人に知らせる
 人の対応が要るもの (権限、進まない作業、自己修正で直らない不具合) だけ \`claude-task notify --task T-<n> "レーンの調整" "<何が起きていて、何をしてほしいか>"\` で知らせます (タスクに紐づかなければ --task を省く)。
 
 ## 守ること
@@ -46,7 +46,7 @@ export const lanes = T3.workflow(
     for (const [i, n] of t.notices.entries()) {
       yield* cli(`通知 ${i + 1}: ${n.title}`, 'claude-task notify $TASK "$TITLE" "$MSG" "$URL" && echo 通知した', { TASK: n.id ? `--task ${n.id}` : "", TITLE: n.title, MSG: n.msg, URL: n.url });
     }
-    // 空いた枠は、解放 (10 分ごと) を待たずに埋める。入口からの補充は解放に任せる
+    // 空いた枠は、解放 (10 分ごと) を待たずに埋める (足りなければ入口から補充する)
     if (t.launch > 0) yield* cli("空いた枠に起動する", "claude-task dispatch --launch", { CLAUDE_TASK_BACKENDS: "t3,tmux" });
     if (!t.handle.length) return t.text;
     if (!t.project) return `${t.text}\n調整役を動かせない (local.json に lanes.project が無い)\n${t.handle.join("\n")}`;
