@@ -2680,6 +2680,7 @@ function intakeTitle(t) {
   const cut = c.slice(0, 30).reduce((at, ch, i) => (i >= 10 && /[\s、。,(（「:：]/.test(ch) ? i : at), 30);
   return c.slice(0, cut).join('').trim();
 }
+const INTAKE_LOCK_SEC = 300;
 async function cmdIntake(args) {
   // --refill N (dispatch の補充が使う): 起動できる作業が尽きているので上限 (intake.max) と入口ごとの limit を見ず、入口をまたいで合計 N 件だけ積む。--dirs は入口の dir で絞る
   let add = false, json = false, refill = 0, dirs = [];
@@ -2694,6 +2695,8 @@ async function cmdIntake(args) {
     } else if (a === '--dirs') dirs = csvToArr(args[++i] ?? '');
     else die(`intake: 不明な引数 ${a}`);
   }
+  // 定時の積み込みと解放からの補充は同じ時刻に走る。互いに積んだものを見ないと同じ issue を二重に積むので、タスクを読む前から 1 つずつにする
+  if (add) for (let i = 0; !holdLock('intake'); i++) { if (i >= INTAKE_LOCK_SEC) die('intake: 別の積み込みが終わりません'); sleepMs(1000); }
   const sources = intakeSources().filter(s => !dirs.length || dirs.some(d => s.dir.includes(d)));
   const R = { added: [], picked: [], none: [], errors: [] };
   const tasks = loadTasks();
