@@ -2184,7 +2184,7 @@ async function laneEvents(w, mode) {
       if (w.peek || w.seen[first]) once(`exited ${t.id}`, `session が終了した: ${where}`);
     }
     // 続く間は間隔を倍にして拾い直す
-    else if (away >= base) once(`idle ${t.id} ${Math.floor(Math.log2(away / base))}`, `${away} 分動いていない${t.live === 'exited' && th?.running ? ' (session は終了し、thread は実行中のまま)' : ''}: ${where}`);
+    else if (away >= base) once(`idle ${t.id} ${Math.floor(Math.log2(away / base))}`, `${away} 分動いていない${th?.carrier ? ` (委ねた先の thread ${th.carrier} が実行中のまま)` : t.live === 'exited' && th?.running ? ' (session は終了し、thread は実行中のまま)' : ''}: ${where}`);
   }
   if (unread.length) once('unread-long', `PR か thread を ${LANES_UNREAD_SEC / 60} 分読めず、止まっているか判定できない ${unread.length} 件: ${unread.join('、')}`);
   // 尽きたら人に 1 回知らせる (続く間と、埋まってもまた 6 時間以内に尽きたときは知らせ直さない)。直せる不具合ではないので調整役には渡さない
@@ -2534,23 +2534,38 @@ async function cmdIntake(args) {
 //                           (聞き返し中の thread に送ると、その答えとして扱われるため)
 //   どちらも無い             spawnDir があればそこで新しい session を起動して渡す (--task で紐付ける)。無ければ届け先なし
 // aliveOnly は生きている session にだけ届ける (完了の連絡など、終わった session を起こすほどではないもの)
-function threadState(bin, tid) {
+// 委ねた先の子 thread (delegate_task) は、終われば T3 が親を起こすので、子が動いている間は親の run が続いているのと同じに扱う (running。carrier は動いている子)。
+// ここで 1 つにまとめ、呼び出し側では親と子を区別しない。子が失敗・停止・終了していれば、親に待ちが残っていても動いているとはみなさない。
+// 担当 session のプロセスの中の subagent も childThreadId を持つが、run を持たないので数えない (プロセスの終了と一緒に失われる)
+const THREAD_DEPTH = 3;
+function threadState(bin, tid, depth = 0) {
   const r = run(bin, ['thread', 'show', '--json', '--messages', '1', tid]);
   if (r.code !== 0) return { error: chomp(r.stderr) || chomp(r.stdout) || `exit ${r.code}` };
   try {
     const th = JSON.parse(r.stdout).thread ?? {};
-    return { status: alt(th.status, ''), failed: th.status === 'failed', running: !isNull(th.activeRunId ?? null), pending: Number(th.pendingRequestCount ?? 0), archived: th.archived === true, settled: th.settled === true,
-      moved: Date.parse(th.updatedAt ?? '') / 1000 || 0,
+    const st = { status: alt(th.status, ''), failed: th.status === 'failed', running: !isNull(th.activeRunId ?? null), pending: Number(th.pendingRequestCount ?? 0), archived: th.archived === true, settled: th.settled === true,
+      moved: Date.parse(th.updatedAt ?? '') / 1000 || 0, carrier: '',
       watching: th.status === 'waiting' && th.archived !== true && (th.pullRequests ?? []).some(p => p?.watching === true && p.state === 'open') };
+    const tasks = th.status === 'waiting' && !st.archived ? th.pendingBackgroundTasks ?? [] : [];
+    // 子がプロセスの中の処理 (background・subagent) を待っているときは、子のプロセスが生きている間だけ動いているとみなす
+    if (depth > 0 && tasks.length && threadProcess(tid)) st.running = true;
+    const ids = depth < THREAD_DEPTH ? unique(tasks.map(b => alt(b?.childThreadId, '')).filter(id => id !== '' && id !== tid)) : [];
+    const kids = ids.map(id => ({ id, ...threadState(bin, id, depth + 1) }));
+    const going = sortBy(kids.filter(k => !k.error && !k.archived && (k.running || k.watching)), k => [-k.moved]);
+    if (going.length) return { ...st, running: true, moved: Math.max(st.moved, going[0].moved), carrier: going[0].carrier || going[0].id };
+    const bad = kids.find(k => k.error);
+    return bad && !st.running && !st.watching ? { error: `委ねた先の thread ${bad.id} を読めません: ${bad.error}` } : st;
   } catch (e) { return { error: `t3 thread show の出力を読めません: ${e.message}` }; }
 }
+// T3 の thread を動かしている session のプロセスが生きているか
+const threadProcess = tid => [...t3Threads(liveSessions().filter(s => s.alive && s.entrypoint === 't3-code').map(s => ts(s.pid))).values()].includes(tid);
 // 動いていないように見える session (idle / 終了) の thread。thread が無い・t3 が無いときは null
 function threadOf(t) {
   const tid = alt(t.t3_thread_id, ''), bin = ['idle', 'exited'].includes(t.live) && tid !== '' ? t3Bin() : '';
   return bin !== '' ? threadState(bin, tid) : null;
 }
 // 終了した session の続きを T3 が持っているか。session のプロセスは待つ間に終了し、起きるときは thread の run が先に始まってから registry に載る。
-// そのため registry だけでは止まったと言えず、thread の実行中の run・PR の見張り (CI などが動けば起きる)・予約 (bookedRun) のどれかがあれば続いているとみなす。
+// そのため registry だけでは止まったと言えず、thread の実行中の run (委ねた先の子 thread を含む)・PR の見張り (CI などが動けば起きる)・予約 (bookedRun) のどれかがあれば続いているとみなす。
 // run が残ったまま落ちたものは、sessionAwaySec が延び続けるので長引いたときに拾える。
 // session のプロセスの中の待ち (background の処理) は終了と一緒に失われるので数えない。thread を読めないときは続いていないとみなす (見張りは、その前に判定を見送る)
 function threadCarries(t, th = threadOf(t)) {
@@ -2602,7 +2617,7 @@ function deliver(id, msg, { spawnDir = '', spawnBackend = '', aliveOnly = false,
     const st = threadState(bin, tid);
     if (st.error) return { ok: false, id, reason: `thread の状態を読めません: ${st.error}` };
     if (!st.archived) {
-      if (st.running) return { ok: false, id, skip: 'busy', reason: 'thread が実行中' };
+      if (st.running) return { ok: false, id, skip: 'busy', reason: st.carrier ? `委ねた先の thread ${st.carrier} が実行中` : 'thread が実行中' };
       if (st.pending > 0) return { ok: false, id, skip: 'waiting', reason: 'thread が聞き返し・承認待ち' };
       if (dry) return logged('t3', { thread_id: tid });
       const r = run(bin, ['thread', 'send', tid, '-'], { input: msg });
@@ -3083,7 +3098,7 @@ async function cmdCollect(args) {
         // 基準を満たした draft は ready にする。session が動いている・聞き返し中・人に残した作業は、中身が決まっていないので触らない
         f.gaps = readyGaps(f, c);
         const left = (state[f.ref]?.hold || state[`stalled:${t.id}`]?.hold) ?? '';
-        if (!f.gaps.length && t.live !== 'busy' && t.live !== 'waiting' && !left) {
+        if (!f.gaps.length && t.live !== 'busy' && t.live !== 'waiting' && !left && !threadOf(t)?.running) {
           const b = { id: t.id, title: t.title, ref: f.ref, url: f.url, residuals: [] };
           const er = promote(f, dry);
           if (er) { R.errors.push({ id: t.id, ref: f.ref, error: er }); continue; }
