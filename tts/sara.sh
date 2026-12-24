@@ -1,0 +1,5 @@
+export AIVIS_SPEAKER="sara"
+export TTS_CHARACTER_SHEET="$HOME/dotfiles/tts/sara.md"
+export AIVIS_STYLE_MAP="info=いつもの,うれしい,たのしい,照れ,からかい,やさしい,おどろき,むすっ,推理;confirm=いつもの,たのしい,からかい,やさしい,おどろき,推理;important=いつもの,おこ,あわてる,むすっ,推理;error=かなしい,やさしい,あわてる,推理"
+export AIVIS_INTONATION_MAP="いつもの=1.4;うれしい=1.0;たのしい=1.0;おこ=1.0;かなしい=1.0;照れ=1.0;からかい=1.0;やさしい=1.0;あわてる=1.0;おどろき=1.0;むすっ=1.0;推理=1.0"
+export AIVIS_TEMPO_DYNAMICS="0.7"
