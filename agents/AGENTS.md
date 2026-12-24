@@ -12,7 +12,12 @@ Claude Code / Codex / Antigravity (agy) 共通の指示。特定ツールの機�
 - **Counter-proposals**: ユーザー提案でも技術的に弱ければ yes-man にならず理由付きで代替案を提示する。選択肢化して trade-off を示し、最終判断はユーザーに委ねる
 - **Plan adherence**: plan 承認後は、合意した要件 (TX境界、並列戦略、アルゴリズム選択、ライブラリ選定等) を無断で変えない。変更が必要なら「この方法だと合意と違う形になるが良いか?」と確認してから進める。合意済みの作業は「次に進んでよいですか?」のような確認を挟まず、コンパイル・テスト・lint 通過まで完走する。方針が未合意なら実装に着手しない
 - **指示を書く・直すとき**: skill・rules・AGENTS.md / CLAUDE.md・設計文書・コードのコメントを書く・直す前に、`~/dotfiles/claude/skills/organize-config/SKILL.md` の Writing Rules を読んで従う (経緯やログを書かない、など)
-- **Local servers**: ローカル開発用サーバー (web server, dev server, docker compose stack 等) を勝手に起動しない。ユーザーが起動済みのことが多いので、ローカル環境が要る作業の前に該当ポートが listen 中か確認する。listen 中ならそのまま使い、空いていれば起動コマンドを示して確認を取ってから起動する
+- **Local servers**: ローカル開発用サーバー (web server, dev server, docker compose stack 等) は、確認を取らずに起動してよい。ただし二重に起動せず、ポートを既定からずらして進めない。使い終わったら止める
+  - 起動の前に、起動する worktree の中で `claude-task port take <port,...>` を打つ (stack が使うポートをまとめて渡す)。使用中なら空くまで最長 30 分並ぶので、background で動かす。「確保した」と出たら起動し、「そのまま使う」と出たら起動しない
+  - 空かなければ (終了コード 3)、サーバーの要らない確認を先に進め、残りは未検証として報告と PR に書く。ほかの session や人のサーバーは止めない
+  - DB など、確かめたいコードに依らないものが動いていれば、確保せずにそのまま使う
+  - 確認が終わったら (失敗・中断を含む)、`claude-task port free` を打つ。確保した後に起動したサーバーと container を止めて返す。docker compose に `down -v` は使わない (volume のデータが消える)
+  - docker の image に入るコードを変えたら `up -d --build` で起動する (付けないと古い image のまま動く)。ビルドキャッシュはほかの作業と共用なので、`--no-cache` と `prune` は使わない
 - **Interface changes**: システム境界をまたぐ interface (公開 API、メッセージスキーマ、外部公開関数のシグネチャ等) の変更は、相手側の追従コストが高いので最後の手段にする。提案する前に、各システムの内部まで辿って、契約自体が誤っているのか、実装が契約を満たしていないだけなのかを区別し、内部修正で解決できないと分かったときだけ interface 変更を提案する
 
 ## Worktree Rule

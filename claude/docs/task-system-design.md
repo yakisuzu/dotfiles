@@ -237,3 +237,13 @@
 - 行のクリックは `claude-task focus <T-n | session_id>` を呼び、返った JSON で分岐する。tmux は pane の選択と client の切り替えまで CLI が行い、GUI は client を持つ端末アプリの前面化 (Terminal.app なら該当 tab) だけ、T3 Code は `web_link` を開くだけ。session の無いタスクは ▶ (`launchable` の行) で `claude-task launch` (単独の指示は `spawn`) を呼び、返った JSON が tmux なら `focus --tmux <target>`、T3 なら `web_link` を開く。backend は `CLAUDE_TASK_BACKENDS` の順で、失敗時は CLI の stderr をメッセージに出す。
 - 移動先の有無・backend の判定は行の `locator` (移動できなければ null)、起動できるかは `launchable` を使い、GUI は registry も tmux も transcript も直接読まない。`launchable` は「移動先が無い」うえに「紐付いた session が生きていない」ことも条件にする (生きているのに移動先が無いタスクを起動すると、動いている session を置き去りにして二重起動するため)。その行は GUI がボタンを無効にし、ツールチップで理由を出す。T3 Code の session も移動できる行として出す (アイコンが tmux の terminal と区別される)。
 - `ls --board-json` の形を変えたら `main.swift` の Decodable と `ls --board` (`boardMd`) も合わせる。
+
+## 13. ローカルのサーバーのポート (port)
+
+- **決定**: ローカルのサーバーのポートは `claude-task port` の台帳 (`ports.json`) で確保し、使用中なら並ぶ。session 同士は直接やりとりしない。
+- **理由**: 知りたいのは誰が使っていて、いつ空くかだけなので、台帳で足りる。相手に聞くと、作業中の流れを乱し、終了した相手の返事を待って止まる。
+- **止める範囲**: 台帳の持ち主が確保した後に起動したものだけを止める。process は環境変数の session id と起動時刻、container は compose の working_dir (無ければ公開ポート) と起動時刻で確かめる。
+  - Docker 本体は、それを起動した session の環境変数を持ち続ける。process として止めると全 container が落ちるので、container に読み替える。
+  - 確保せずに起動したものは、session が分かれば台帳に足して順番待ちの対象にするが、自動では止めない (環境変数は、session が開いた端末で人が起動したものにも引き継がれる)。
+- **止め忘れ**: session が終わり、T3 の thread にも続きが無いまま 10 分たったものを、見張りが止める。
+- **人への通知**: 起動元の分からないものが塞いでいるときと、止め忘れを止められないときだけ、相手ごとに 1 回知らせる。

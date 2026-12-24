@@ -136,6 +136,12 @@
 //                                    優先度 1 なので、起動するときは枠に関係なく始める (枠が詰まる不具合でも始められる)。卍解していなくても、見張りが自動で始める。卍解の範囲にも左右されない。
 //                                    直近 30 日の履歴があれば、まず一覧を出して止まる (終了コード 1)。同じ・似た不具合なら --again、違うなら --new を付けて積み直す。
 //                                    同じ不具合の復旧が残っていれば積まない。再発するたびにモデルを上げ (sonnet → opus → fable)、それでも再発したら、起動せず人の判断待ちで積む。24 時間に 10 件を超えた分は翌日に起動する
+//   claude-task port [take <port,...> [--wait 秒] | free [port,...]]
+//                                    ローカルのサーバーのポートの台帳と順番待ち。引数なしは、使っているタスク・worktree と待ちの一覧。
+//                                    take は起動の前に、起動する worktree の中で打つ。空いていれば確保し、使用中なら空くまで並ぶ (既定 30 分。空かなければ終了コード 3)。
+//                                    同じ worktree で起動済みなら、そのまま使うよう返す。起動元の分からないものが使っていれば、止めずに人へ通知する。
+//                                    free は、確保した後に自分が起動したサーバーと container を止めて返す。ほかの session も使っていれば止めずに抜ける。
+//                                    session が終わったまま 10 分たったものは、見張りが止める。60 分使い続けているものは、見張りの調整役が担当 session に確かめる
 //   claude-task remind [--take]      作業以外 (分析・依頼・epic) と、待ちに入ったままのタスクのうち、人が見ないと進まないものを挙げる。--take は定期実行用で、1 日 1 回だけ返す
 //   claude-task intake [--add] [--json] [--refill N] [--dirs D1,D2]   入口 (local.json の intake.sources) を見て、着手できる issue をタスクに積む。--add なしは見るだけ
 //   claude-task collect --instructions <方針> [--stalled-instructions <方針> [--away-instructions <方針>]] [--json] | --started --stalled-instructions <方針> [--json] | --drain | --dry-run [--json] | --holds [--json] | --release <owner/repo#N | T-n>
@@ -2223,6 +2229,7 @@ async function laneEvents(w, mode) {
   // 直しの順番待ちが進まない (前の直しが終わらない・届けられない)。先頭が入れ替われば、また最初から数える
   const head = fixQueueHead();
   if (head && epochNow() - head.at >= FIX_QUEUE_STUCK_SEC) once(`fix-queue ${head.ref} ${head.at}`, `直しの順番待ちが進んでいない: 先頭 ${head.id} ${head.ref} が ${Math.floor((epochNow() - head.at) / 3600)} 時間待ち、列 ${head.count} 件 — 動いている直しの thread が止まっていないかを見る`);
+  for (const l of portLong()) once(`port-long ${l.sids[0]} ${l.at}`, `サーバーを ${Math.floor((nowe - l.at) / 60)} 分使い続けている: ポート ${leaseLabel(l)}`);
   for (const x of brokenWorkflows()) once(`workflow ${x.run}`, `定期実行が止まった: ${x.name} (${x.status}) ${cpSlice(x.note, 0, 200)} — t3 workflow show ${x.run}`);
   return { handle, notices, lanes, seen, starved, hot, // 起動できる作業が足りなくても、空きがあれば解放を呼ぶ (入口からの補充は解放がする)。尽きているときは 10 分ごとの解放に任せる
     // 卍解中でなければ、始めるのは自己修正だけ (作業は人が指示したときだけ始める)
@@ -2242,6 +2249,7 @@ async function cmdLanes(args) {
   if (op === '--ack') { writeJsonAtomic(laneWatchFile(), { ...w, handle: [], taken_at: 0 }); out('済み'); return; }
   const stale = cancelStaleRuns();
   const nowe = epochNow(), r = await laneEvents(w, mode);
+  r.notices.push(...portSweep());
   if (w.mode && !mode) r.notices.push({ id: '', title: '卍解が終わった', msg: '自動の起動を止めました。起動済みの作業は PR が ready になるまで進めます', url: '' });
   const pending = unique([...w.handle, ...r.handle]);
   const give = pending.length > 0 && nowe - w.taken_at >= LANES_RETAKE_SEC;
@@ -2250,6 +2258,199 @@ async function cmdLanes(args) {
   try { project = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).lanes?.project ?? ''; } catch { /* 未設定 */ }
   const text = `枠 ${r.used}/${r.slots}${pending.length ? `、手が要る ${pending.length} 件${give ? '' : ' (調整役の結果待ち)'}` : ''}${r.notices.length ? `、通知 ${r.notices.length} 件` : ''}${stale ? `、古い一時停止を取り消し ${stale} 件` : ''}${r.hot ? `、マシンが重い (${r.hot})` : ''}`;
   out(toJSON({ text, handle: give ? pending : [], notices: r.notices, bankai: !!mode, project, launch: r.launch }));
+}
+
+// ---------------------------------------------------------------------------
+// port: ローカルのサーバーが使うポートの台帳と順番待ち
+// ---------------------------------------------------------------------------
+// 誰 (session・タスク・worktree) がどのポートを使っているかを ports.json に持ち、使用中なら並ばせる。session 同士は直接やりとりしない。
+// 台帳に無いものは process から割り出す。止めるのは台帳の持ち主が確保した後に起動したものだけで、起動元を確かめられないものは止めずに人へ知らせる
+const PORT_WAIT_SEC = 30 * 60, PORT_POLL_SEC = 5, PORT_TELL_SEC = 30, PORT_LONG_SEC = 3600, PORT_GONE_SEC = 600, PORT_TOLD_SEC = 7 * 86400;
+const portsFile = () => `${TASKS_DIR}/ports.json`;
+function readPorts() {
+  try { return { leases: [], queue: [], told: {}, ...readJson(portsFile()) }; } catch (e) { if (e.code === 'ENOENT') return { leases: [], queue: [], told: {} }; throw e; }
+}
+function withPorts(fn) {
+  lock();
+  try { const s = readPorts(), r = fn(s); writeJsonAtomic(portsFile(), s); return r; } finally { unlock(); }
+}
+const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const gitTop = dir => { const r = dir && isDir(dir) ? run('git', ['-C', dir, 'rev-parse', '--show-toplevel']) : { code: 1 }; return r.code === 0 ? chomp(r.stdout) : ''; };
+const overlaps = (a, b) => a.some(p => b.includes(p));
+const inRoot = (dir, root) => root !== '' && (dir === root || dir.startsWith(`${root}/`));
+// 動いている container。docker が無い・動いていないときは空
+function containers() {
+  if (!commandV('docker')) return [];
+  const opt = { timeout: 15000 }, ids = words([run('docker', ['ps', '-q'], opt).stdout]);
+  if (!ids.length) return [];
+  let list;
+  try { list = JSON.parse(run('docker', ['inspect', ...ids], opt).stdout); } catch { return []; }
+  return list.map(c => ({
+    id: c.Id, name: ltrim(c.Name, '/'), dir: c.Config?.Labels?.['com.docker.compose.project.working_dir'] ?? '', since: Date.parse(c.State?.StartedAt) / 1000 || 0,
+    ports: unique(Object.values(c.NetworkSettings?.Ports ?? {}).flatMap(x => x ?? []).map(x => Number(x.HostPort))),
+  }));
+}
+// listen しているもの。Docker 本体は、それを起動した session の環境変数を持ち続けるので、process としては扱わず container に読み替える
+const DOCKER_PROC = /^(com\.docke|docker|vpnkit|OrbStack|colima|limactl)/i;
+function portHolders(ports) {
+  const r = run('lsof', ['-nP', `-iTCP:${ports.join(',')}`, '-sTCP:LISTEN', '-Fpcn']), found = new Map();
+  if (r.code === 127) die('port: lsof が必要です');
+  let pid = 0, cmd = '';
+  for (const l of r.stdout.split('\n')) {
+    if (l[0] === 'p') pid = Number(l.slice(1));
+    else if (l[0] === 'c') cmd = l.slice(1);
+    else if (l[0] === 'n') { const port = Number(l.match(/:(\d+)$/)?.[1]); if (ports.includes(port)) found.set(`${pid} ${port}`, { port, pid, cmd }); }
+  }
+  let cs = null;
+  return [...found.values()].map(({ port, pid, cmd }) => {
+    if (DOCKER_PROC.test(cmd)) {
+      const c = (cs ??= containers()).find(c => c.ports.includes(port));
+      return { port, pid: 0, container: c?.id ?? '', name: c ? `container ${c.name}` : 'docker', dir: c?.dir ?? '', root: gitTop(c?.dir ?? ''), sid: '', since: c?.since ?? 0 };
+    }
+    const dir = run('lsof', ['-a', '-p', `${pid}`, '-d', 'cwd', '-Fn']).stdout.match(/^n(.*)$/m)?.[1] ?? '';
+    const sid = run('ps', ['-Eww', '-o', 'command=', '-p', `${pid}`]).stdout.match(/(?:^|\s)CLAUDE_CODE_SESSION_ID=([0-9a-f-]{36})(?:\s|$)/)?.[1] ?? '';
+    const since = Date.parse(chomp(run('ps', ['-o', 'lstart=', '-p', `${pid}`], { env: { ...env, LC_ALL: 'C' } }).stdout)) / 1000 || 0;
+    return { port, pid, container: '', name: `${cmd} (pid ${pid})`, dir, root: gitTop(dir), sid, since };
+  });
+}
+const portUser = (sid, thread = '') => ({ sid, task: idOfSession(sid), thread });
+function userLabel(u) {
+  let title = '';
+  try { title = u.task ? ` ${readTask(u.task).title}` : ''; } catch { /* 閉じた */ }
+  return `${u.task || `session ${cpSlice(u.sid, 0, 8)}`}${title}`;
+}
+const minAgo = at => `${Math.max(0, Math.floor((epochNow() - at) / 60))} 分前から`;
+const leaseLabel = l => `${l.ports.join(',')}: ${l.users.map(userLabel).join('、')} (${foldHome(l.root)}、${minAgo(l.at)}${l.auto ? '、確保せずに起動' : ''})`;
+const holderLabel = h => `${h.port}: ${h.name}${h.dir ? ` ${foldHome(h.dir)}` : ''}`;
+// session が終わり、続きも残っていないか。T3 の session は待つ間も終了するので thread で見る。読めないときは終わったとみなさない
+function userGone(u, live) {
+  if (live.some(s => s.alive && s.sessionId === u.sid)) return false;
+  if (!u.thread || !t3Bin()) return true;
+  const t = { live: 'exited', t3_thread_id: u.thread }, th = threadOf(t);
+  return !th?.error && !(th?.pending > 0) && !threadCarries(t, th);
+}
+// 台帳の持ち主が起動したものを止める。until は持ち主が動いているのを最後に見た時刻 (それより後に起動した container は、ほかの人のもの)
+function stopLease(l, until) {
+  const own = t => t >= l.from - 2;
+  const procs = () => portHolders(l.ports).filter(h => h.pid && l.sids.includes(h.sid) && own(h.since));
+  const boxes = () => containers().filter(c => own(c.since) && c.since <= until + 60 && (c.dir ? inRoot(c.dir, l.root) : overlaps(c.ports, l.ports)));
+  const names = [], cs = boxes();
+  for (const h of procs()) { try { process.kill(h.pid, 'SIGTERM'); names.push(h.name); } catch { /* 終わった */ } }
+  if (cs.length) { run('docker', ['stop', ...cs.map(c => c.id)], { timeout: 120000 }); names.push(...cs.map(c => `container ${c.name}`)); }
+  for (let i = 0; i < 40 && procs().length; i++) sleepMs(500);
+  return { stopped: unique(names), left: portHolders(l.ports) };
+}
+function portTake(ports, wait) {
+  const sid = env.CLAUDE_CODE_SESSION_ID || '', root = gitTop(process.cwd());
+  if (!sid) die('port take: Claude Code の session の中で実行してください');
+  if (!root) die('port take: サーバーを起動する worktree の中で実行してください');
+  const me = portUser(sid, env.T3CODE_THREAD_ID || ''), begin = epochNow();
+  let shown = '', foreignAt = 0;
+  for (;;) {
+    const holders = portHolders(ports), live = liveSessions(), nowe = epochNow();
+    const r = withPorts(s => {
+      s.queue = s.queue.filter(q => pidAlive(q.pid));
+      const leave = v => { s.queue = s.queue.filter(q => q.pid !== process.pid); return v; };
+      const mine = s.leases.find(l => l.users.some(u => u.sid === sid) && l.root === root);
+      if (mine && ports.every(p => mine.ports.includes(p))) return leave({ ok: '確保済み' });
+      const others = s.leases.filter(l => l !== mine && overlaps(l.ports, ports));
+      // 同じ worktree で全部動いていれば共用する。台帳にあれば使う人に加わり、最後に返した人が止める
+      if (ports.every(p => holders.some(h => h.port === p)) && holders.every(h => h.root === root && h.sid !== sid) && others.every(l => l.root === root)) {
+        for (const l of others) { l.users.push(me); l.sids = unique([...l.sids, sid]); }
+        return leave({ ok: `同じ worktree で起動済み。そのまま使う${others.length ? ' (終わったら port free で返す)' : ' (起動した人のものなので止めない)'}` });
+      }
+      const foreign = holders.filter(h => h.sid !== sid && !s.leases.some(l => l.ports.includes(h.port)));
+      // 確保せずに起動した session が生きていれば台帳に足し、順番待ちと見張りの対象にする。環境変数は端末などにも引き継がれるので、auto のものは止めない
+      for (const h of foreign) {
+        if (live.some(x => x.alive && x.sessionId === h.sid)) { const l = { ports: [h.port], root: h.root || h.dir, sids: [h.sid], users: [portUser(h.sid)], from: h.since, at: h.since, seen: nowe, gone: 0, auto: true }; s.leases.push(l); others.push(l); }
+      }
+      if (!s.queue.some(q => q.pid === process.pid)) s.queue.push({ pid: process.pid, ports, ...me, root, at: nowe });
+      const ahead = s.queue.slice(0, s.queue.findIndex(q => q.pid === process.pid)).filter(q => overlaps(q.ports, ports));
+      const unknown = foreign.filter(h => !s.leases.some(l => l.ports.includes(h.port)));
+      if (!others.length && !unknown.length && !ahead.length) {
+        // 自分が確保せずに起動していたものがあれば、それも自分のものとして数える
+        const from = Math.min(nowe, ...holders.map(h => h.since || nowe));
+        if (mine) { mine.ports = unique([...mine.ports, ...ports]); mine.from = Math.min(mine.from, from); }
+        else s.leases.push({ ports, root, sids: [sid], users: [me], from, at: nowe, seen: nowe, gone: 0, auto: false });
+        return leave({ ok: '確保した。終わったら port free で止めて返す' });
+      }
+      const why = [...others.map(leaseLabel), ...unknown.map(h => `${holderLabel(h)} (起動元が分からない)`), ...ahead.map(q => `先に待っている: ${userLabel(q)}`)];
+      foreignAt = unknown.length ? foreignAt || nowe : 0;
+      // 起動元の分からないものは待っても空くとは限らないので、人に 1 回だけ知らせる
+      const tell = foreignAt && nowe - foreignAt >= PORT_TELL_SEC ? unknown.filter(h => !s.told[`${h.pid || h.container} ${h.since}`]) : [];
+      for (const h of tell) s.told[`${h.pid || h.container} ${h.since}`] = nowe;
+      for (const k of Object.keys(s.told)) if (nowe - s.told[k] > PORT_TOLD_SEC) delete s.told[k];
+      return nowe - begin >= wait ? leave({ why, tell, end: true }) : { why, tell };
+    });
+    if (r.ok) { out(`${ports.join(',')}: ${r.ok}`); return; }
+    if (r.tell.length) notifyMac('ポートが空かず起動できない', `${userLabel(me)} が待っています。使用中 ${r.tell.map(holderLabel).join('、')}。不要なら止めてください`, '', me.task);
+    const text = r.why.join('\n  ');
+    if (r.end) { out(`空かなかった:\n  ${text}`); process.exit(3); }
+    if (text.replace(/\d+ 分前/g, '') !== shown) { out(`待っています:\n  ${text}`); shown = text.replace(/\d+ 分前/g, ''); }
+    sleepMs(PORT_POLL_SEC * 1000);
+  }
+}
+function portFree(ports) {
+  const sid = env.CLAUDE_CODE_SESSION_ID || '';
+  const mine = readPorts().leases.filter(l => l.users.some(u => u.sid === sid) && (!ports.length || overlaps(l.ports, ports)));
+  if (!mine.length) { out('確保しているポートはありません'); return; }
+  let bad = false;
+  for (const m of mine) {
+    const same = l => l.at === m.at && l.root === m.root && l.sids[0] === m.sids[0];
+    // 使う人が残っていれば止めずに抜ける
+    const l = withPorts(s => { const l = s.leases.find(same); if (l && l.users.length > 1) { l.users = l.users.filter(u => u.sid !== sid); return { ...l, shared: true }; } return l; });
+    if (!l) continue;
+    if (l.shared) { out(`${l.ports.join(',')}: 返した。${l.users.map(userLabel).join('、')} が使っているので止めていない`); continue; }
+    const { stopped, left } = stopLease(l, epochNow());
+    // 確保より前から動いていたものは、もともと自分のものではないので残ってよい
+    const stuck = left.filter(h => h.since >= l.from - 2);
+    if (stuck.length) { bad = true; out(`${l.ports.join(',')}: まだ動いている: ${stuck.map(holderLabel).join('、')}。自分で起動したものなら止めて、もう一度 port free`); continue; }
+    withPorts(s => { s.leases = s.leases.filter(x => !same(x)); });
+    out(`${l.ports.join(',')}: 返した${stopped.length ? `。止めた: ${stopped.join('、')}` : ''}${left.length ? `。前から動いていたので残した: ${left.map(holderLabel).join('、')}` : ''}`);
+  }
+  if (bad) process.exit(1);
+}
+// 見張りから呼ぶ。session が終わったまま PORT_GONE_SEC 残っているサーバーを止め、止められないものを返す
+function portSweep() {
+  const live = liveSessions(), nowe = epochNow(), notices = [], s0 = readPorts();
+  if (!s0.leases.length) return notices;
+  const key = l => `${l.sids[0]} ${l.at} ${l.ports.join(',')}`, gone = new Map(s0.leases.map(l => [key(l), l.users.every(u => userGone(u, live))]));
+  const due = withPorts(s => {
+    const r = [];
+    for (const l of s.leases) {
+      if (!gone.has(key(l))) continue;
+      if (!gone.get(key(l))) { l.gone = 0; l.seen = nowe; } else if (!l.gone) l.gone = nowe; else if (nowe - l.gone >= PORT_GONE_SEC) r.push(l);
+    }
+    s.leases = s.leases.filter(l => !(l.auto && r.includes(l)));
+    return r.filter(l => !l.auto);
+  });
+  for (const l of due) {
+    const { left } = stopLease(l, l.seen), stuck = left.filter(h => h.since >= l.from - 2);
+    withPorts(s => { s.leases = s.leases.filter(x => key(x) !== key(l)); });
+    if (stuck.length) notices.push({ id: l.users[0]?.task ?? '', title: '止め忘れのサーバーを止められない', msg: `${stuck.map(holderLabel).join('、')} (起動したのは ${l.users.map(userLabel).join('、')})。不要なら止めてください`, url: '' });
+  }
+  return notices;
+}
+const portLong = () => readPorts().leases.filter(l => !l.gone && epochNow() - l.at >= PORT_LONG_SEC);
+function cmdPort(args) {
+  const op = args[0] ?? '';
+  if (op === '') {
+    const s = readPorts(), q = s.queue.filter(x => pidAlive(x.pid));
+    out([...(s.leases.length ? s.leases.map(leaseLabel) : ['使用中のポートはありません']), ...q.map(x => `待ち ${x.ports.join(',')}: ${userLabel(x)} (${minAgo(x.at)})`)].join('\n'));
+    return;
+  }
+  if (!['take', 'free'].includes(op)) die('port: take <port,...> / free [port,...] (引数なしで一覧)');
+  let ports = [], wait = PORT_WAIT_SEC;
+  for (let i = 1; i < args.length; i++) {
+    if (op === 'take' && args[i] === '--wait' && /^\d+$/.test(args[i + 1] ?? '')) wait = Number(args[++i]);
+    else if (/^\d{1,5}(,\d{1,5})*$/.test(args[i])) ports.push(...args[i].split(',').map(Number));
+    else die(`port: 不明な引数 ${args[i]}`);
+  }
+  ports = unique(ports);
+  if (ports.some(p => p < 1 || p > 65535)) die('port: 1〜65535 で指定してください');
+  if (op === 'free') portFree(ports);
+  else if (!ports.length) die('port take: ポートを指定してください');
+  else portTake(ports, wait);
 }
 
 // ---------------------------------------------------------------------------
@@ -4050,6 +4251,7 @@ async function main(argv) {
     case 'focus': cmdFocus(a); break;
     case 'session-name': try { out(sessionName(a0)); } catch (e) { jqFail(e); } break;
     case 'remind': await cmdRemind(a); break;
+    case 'port': cmdPort(a); break;
     case 'worktree-name': await cmdWorktreeName(a0, a1); break;
     case '-h': case '--help': case 'help': cmdHelp(); break;
     default: die(`不明なサブコマンド: ${cmd} (help を参照)`);

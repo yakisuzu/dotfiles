@@ -23,6 +23,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 - session が終了: T3 の PR の見張りが残っている thread は、CI などが動けば自分で起きるので、ここには出ない。出るのは待ちが残っていないもの (session の中で待っていた background の処理は、終了と一緒に失われる)。待っていたものの結果を調べ、\`claude-task send\` で伝えて続きを頼む (thread が続きを起こす)。send が「届け先がない」と返したときだけ \`claude-task launch T-<n>\`
 - thread がエラーで止まった・動いていない: 枠の外の thread で、タスクが無いこともある。\`t3 thread show --messages 5 <thread id>\` で見て、続きがあるなら \`t3 thread send <thread id> -\` (文面は stdin) で頼む。人が指示を出しながら進めている thread には、止まる前に頼まれていたことの続きだけを頼む
 - 枠が空いたまま: \`claude-task dispatch\` と \`claude-task intake\` の出力で原因を見る。起動できるなら \`claude-task dispatch --launch\`
+- サーバーを使い続けている: 担当 session に、確認が終わっていれば \`claude-task port free\` で返すよう 1 回だけ頼む (タスクがあれば \`claude-task send\`、無ければ何もしない)。まだ使っているなら続けてよい。サーバーは止めない
 - 定期実行が止まった: \`t3 workflow show <run>\` で原因を見る。次の回が正常に動いているか、一時的な失敗なら何もしない (副作用のある step を二重に実行しうるので、安易に resume しない)
 - 同じタスクの log に、同じ内容の依頼 (send) が 3 回以上あって進んでいない: もう頼まず、人に知らせる
 - 仕組みの不具合 (claude-task や定期実行が誤動作している、同じ止まり方が 2 つ以上のレーンや 2 回以上の点検で起きている): 症状を回避して終わりにせず、証拠を確かめて \`claude-task repair "<不具合を 1 行>" -- "<症状・証拠 (run や出力)・再現手順・分かっている原因>"\` で自己修正に積み、\`claude-task dispatch --launch --repairs\` で始める。1 件の作業だけの事情、T3 Code や外部サービス側の問題、証拠の無い推測は積まない。repair は、まず直近の自己修正の履歴を出して止まる。症状や誤っている判定・部品が同じもの、条件違いで似た形のものがあれば \`--again T-<n>\`、無ければ \`--new\` を付けて積み直す (迷ったら --again)。3 回直しても再発していれば起動せずに積むので、そのときは人に知らせる
@@ -37,7 +38,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 
 export const lanes = T3.workflow(
   "積-見張り",
-  { version: 11, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
+  { version: 12, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     // 点検そのものが動かないと自己修正も始まらないので、ここだけは claude-task を使わずに人へ知らせる
     const raw = yield* cli("claude-task lanes", `claude-task lanes --take || { osascript -e 'display notification "claude-task lanes が失敗しました。点検と自己修正が止まっています" with title "見張りが動かない"' >/dev/null 2>&1; exit 1; }`);
