@@ -268,7 +268,7 @@ const run = {
   synced() {
     if (!/^\d+$/.test(arg ?? '')) die('synced には db に書いた結果の version を渡します');
     const d = read(F.board, null) ?? die('board.json がありません');
-    // 知らせるのは、新しく「マージ候補」か「マージ前に確認」になったものだけ (ready になったこと自体は見張りが 1 件ずつ知らせる)
+    // 知らせるのは、新しく「マージ候補」か「マージ前に確認」になったものだけ (ready になったこと自体は、どこからも知らせない)
     const fresh = d.items.filter(i => ['auto', 'before'].includes(i.cat) && st.notified[i.id] !== i.cat);
     // CI 待ちなどで一度外れただけなら、戻っても知らせ直さない
     for (const i of d.items) if (['auto', 'before'].includes(i.cat)) st.notified[i.id] = i.cat; else if (['look', 'review'].includes(i.cat)) delete st.notified[i.id];

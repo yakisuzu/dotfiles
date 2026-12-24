@@ -106,7 +106,7 @@
 //                                    last_comments (直近 2 件の issue comment: author / at / body 先頭 1500 字)}]}。
 //                                    チーム固有のテスト報告・テスト結果など運用依存の判断は載せず、last_comments を読んだ側が判断する。
 //                                    --close は、PR がすべて merge 済みのタスクを done にして branch / worktree を片付ける (未 merge の close は報告のみ)
-//   claude-task dispatch [--slots N] [--launch] [--json]
+//   claude-task dispatch [--slots N] [--launch] [--repairs] [--json]
 //                                    枠 (既定 3) まで作業タスクを起動する。既定は起動せず、枠の中のタスクと起動する候補を出すだけ (--launch で起動)。
 //                                    枠に数えるのは、session を起動してから PR が ready になるまでの作業タスク
 //                                    (PR なし・draft・PR を読めない = 枠の中。全 PR が draft でなければ枠を出る)。session の生死は問わない。
@@ -115,15 +115,16 @@
 //                                    待ち先 (blocked_by) の作業の PR がすべて ready か merge 済みなら、待ち先が閉じていなくても起動可能とみなす。
 //                                    候補は起動可能な作業だけ (分析・依頼・epic は自動起動しない。親 epic が開始待ちの子も外す)。
 //                                    並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順
+//                                    --repairs は自己修正 (repair で積んだもの) だけを起動する。卍解中でないときに見張りが使う。
 //                                    --launch で候補が枠の空きに足りなければ、入口 (intake) から足りない数だけ積んで起動する (補充)。入口も空なら「尽きた」と理由を出す
-//   claude-task limit-release [on [--dirs D1,D2] [--skip T-1,T-2] [--slots N] [--until YYYY-MM-DDTHH:MM] | off]
-//                                    限定解除。有効な間、dispatch (定期実行も含む) は人の確認待ちの作業を枠に数えず、次の作業を起動する。
+//   claude-task bankai [on [--limit] [--dirs D1,D2] [--skip T-1,T-2] [--slots N] [--until YYYY-MM-DDTHH:MM] | off]
+//                                    卍解。有効な間、定期実行が空いた枠に次の作業を起動し続ける。人の確認待ちの作業も枠に数えるので、答えが無ければ枠が埋まって止まる。--limit は限定解除 (枠を増やし、確認待ちを枠から外して止まらずに回す)。
 //                                    確認待ち = 聞き返し中 / 「回収: 人に残した」で止まっている / repo ごとの点検が人の確認に回したもの (session が動いている間は枠に数える)。
 //                                    担当 thread の続きが 30 分以上先に予約されている作業 (夜間の実走など) も、時刻が近づくまで枠に数えない。
 //                                    頼んでも進まないだけのもの (利用上限で落ちたなど) は確認待ちにせず、枠に残す (止まった作業の代わりを起動し続けないため)。
-//                                    有効な間は、定期実行の解放と回収が夜間・休日も動く。担当 session には確認を挟まない自走の指示を渡し (brief と回収の依頼文)、
+//                                    作業を自動で起動するのは有効な間だけ (それ以外は、人が /hadou で指した件だけ)。回収も夜間・休日に全部動く。限定解除なら、
 //                                    要確認の通知は止める (通常に戻った最初の回収でまとめて知らせる)。
-//                                    --dirs は枠・候補・補充をタスクの dir の部分一致で絞る。--skip は候補から外すタスク。--slots は枠の数 (既定 5。通常は 3)。
+//                                    --dirs は枠・候補・補充をタスクの dir の部分一致で絞る。--skip は候補から外すタスク。--slots は枠の数 (既定 3。--limit なら 5)。
 //                                    --until の既定は 24 時間後。過ぎれば自動で通常に戻る。引数なしで現在の状態を表示
 //   claude-task lanes [--take | --ack]
 //                                    レーン (枠の中の作業) の点検。引数なしは今の状態と、手が要るものを出す: 動いていない (20 分以上。CI 待ちは 60 分以上)・session 終了・
@@ -132,7 +133,7 @@
 //                                    handle は --ack まで残り、30 分以上 ack が無ければ渡し直す。調整役を動かす project は local.json の lanes.project
 //   claude-task repair [--new | --again T-n] <title> -- <症状・証拠・再現手順>
 //                                    仕組み (claude-task・定期実行・skill) の不具合を、自己修正の復旧タスク (優先度 1) として積む。見張りの調整役が使う。
-//                                    優先度 1 なので枠に関係なくすぐ起動する (枠が詰まる不具合でも始められる)。限定解除の範囲にも左右されない。
+//                                    優先度 1 なので、起動するときは枠に関係なく始める (枠が詰まる不具合でも始められる)。卍解していなくても、見張りが自動で始める。卍解の範囲にも左右されない。
 //                                    直近 30 日の履歴があれば、まず一覧を出して止まる (終了コード 1)。同じ・似た不具合なら --again、違うなら --new を付けて積み直す。
 //                                    同じ不具合の復旧が残っていれば積まない。再発するたびにモデルを上げ (sonnet → opus → fable)、それでも再発したら、起動せず人の判断待ちで積む。24 時間に 10 件を超えた分は翌日に起動する
 //   claude-task remind [--take]      作業以外 (分析・依頼・epic) と、待ちに入ったままのタスクのうち、人が見ないと進まないものを挙げる。--take は定期実行用で、1 日 1 回だけ返す
@@ -1203,7 +1204,7 @@ const repairPrompt = id => `[${id}] タスク管理の仕組み (この repo の
 1. git status を見る。別の復旧タスクが同時にこの repo を直していることがある。自分が入れていない未コミット変更には触れず、同じファイルなら commit されるのを待つ (15 分たっても残っていれば人に知らせて止まる)。本体に反映する直前に最新を読み直し、差分だけを当てる (古いコピーで全体を上書きしない)
 2. 症状を再現し、原因を確かめてから直す。症状だけを隠さない。直すのはこの不具合だけ。設計は claude/docs/task-system-design.md に従う
 3. 動いている仕組みを壊さない: 直した版はまず scratchpad のコピーで作り、構文チェック (node --check) と、CLAUDE_CONFIG_DIR を隔離したコピーに向けた実行で確かめてから、本体に反映する。workflow は反映後に次の回が成功することまで見る (t3 workflow list)
-4. agents/docs/dotfiles-privacy.md の確認を通し、自分の変更だけを commit する。push はしない (限定解除中も同じ。ユーザーが差分を見てから決める)。直し直したときは、自分の未 push の commit だけを 1 つにまとめる (ほかの session の commit は書き換えない)
+4. agents/docs/dotfiles-privacy.md の確認を通し、自分の変更だけを commit する。push はしない (卍解中も同じ。ユーザーが差分を見てから決める)。直し直したときは、自分の未 push の commit だけを 1 つにまとめる (ほかの session の commit は書き換えない)
 5. claude-task notify "自己修正: push の確認待ち" "<直した不具合と原因を 1 行> (commit <hash>)" で知らせ、差分の要点と確かめたことをこの thread の最後に書き、claude-task done ${id} "<commit>" で閉じる。最後にこの thread を settle する (t3_thread_organize)
 次は直さずに claude-task notify --task ${id} "自己修正: 判断が要る" "<何を決めてほしいか>" で知らせて止まる: 枠の数・歯止め・権限・確認の取り方などの方針を変えないと直らない / 原因が T3 Code や外部サービス側`;
 
@@ -1622,15 +1623,15 @@ function cmdFocus(args) {
 // 作業タスクの完走に使う skill を、個人ローカルの設定 (LOCAL_CONFIG の workRunner) から引く。
 // rules は上から順に、タスクの dir が rule.dir を含む最初の 1 件を採用する (Plan Group の mapping と同じ照合)。
 // org 固有の skill 名を dotfiles に書かず、照合も LLM に任せないために script で決める。設定が無い・壊れている・一致しないときは既定の /work-to-pr
-// 限定解除中の自走の指示。確認を待たずに決めて進めさせ、取り消せない操作だけを人に残させる (PR の merge が人の確認の場として残る)
+// 自走の指示 (起動のしかたに関係なく、作業タスクすべてに渡す)。確認を待たずに決めて進めさせ、取り消せない操作だけを人に残させる (PR の merge が人の確認の場として残る)
 function selfDriveBrief(id) {
-  if (!releasedTask(limitRelease(), readTask(id))) return '';
-  return `【限定解除中: 自走】確認や質問で止まらず、自分で決めて進める (他の指示の「聞き返す」「止まって人に残す」より優先)。仕様・設計・interface で方針が割れたら、保守的で後から変えやすい案を選び、選んだ理由と代替案を PR 本文に書く。決めずに人へ残すのは次だけ: 本番への操作、共有データの削除など元に戻せない操作、社外への公開・送信、認証や権限が無く進められないとき。そのときも質問はせず、\`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して終える。merge と force push はしない。`;
+  if (readTask(id).type !== 'work') return '';
+  return `【自走】確認や質問で止まらず、自分で決めて進める (他の指示の「聞き返す」「止まって人に残す」より優先)。仕様・設計・interface で方針が割れたら、保守的で後から変えやすい案を選び、選んだ理由と代替案を PR 本文に書く。決めずに人へ残すのは次だけ: 本番への操作、共有データの削除など元に戻せない操作、社外への公開・送信、認証や権限が無く進められないとき。そのときも質問はせず、\`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して終える。merge と force push はしない。`;
 }
-// 限定解除中に自動で起動した分析の進め方。作業に変えず、結論を残して閉じさせる (実装は作業の枠と作業用のモデルで行う)
+// 卍解中に自動で起動した分析の進め方。作業に変えず、結論を残して閉じさせる (実装は作業の枠と作業用のモデルで行う)
 function analysisBrief(id) {
   const issue = ts(readTask(id).body).includes(INTAKE_MARK);
-  return '【限定解除中: 自走】質問で止まらず、調べて結論を出し、閉じるところまで進める。コードは変えない。実環境 (DB・ログ・メトリクス・画面) は読み取りだけで使い、顧客名などの実データは issue や plan に書かない。'
+  return '【自動の分析】質問で止まらず、調べて結論を出し、閉じるところまで進める。コードは変えない。実環境 (DB・ログ・メトリクス・画面) は読み取りだけで使い、顧客名などの実データは issue や plan に書かない。'
     + (issue
       ? `結果 (値・調べた日・環境・クエリ) と決めた方針を、見出し「${INTAKE_FOUND}」のコメントで元の issue に書く。次の補充が、その issue を実装の作業として積む。実装しないほうがよいと分かったら、理由を同じ見出しで書き、着手の合図になっている label を外す (issue は閉じない)。`
       : '結論は、元の issue か plan (research-*.md) に書く。修正が要ると分かったら、この session では直さず、作業として `/hadou <依頼文>` で積む。')
@@ -1647,7 +1648,7 @@ function workRunnerBrief(id) {
   return runnerBrief(id) + READY_BRIEF + DEPENDS_BRIEF + (refs.length ? `この作業の前提の PR: ${unique(refs).join(' ')}。` : '') + selfDriveBrief(id);
 }
 function runnerBrief(id) {
-  const fallback = '進め方の既定は /work-to-pr (検証 → セルフレビュー → PR 作成 → PR コメント解決 → CI 確認をループで回し、直せるものは直し切って報告する。確認は挟まず、合意が要る場面だけ聞き返す)。';
+  const fallback = '進め方の既定は /work-to-pr (検証 → セルフレビュー → PR 作成 → PR コメント解決 → CI 確認をループで回し、直せるものは直し切って報告する)。';
   let wr;
   try { wr = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).workRunner; } catch { return fallback; }
   const dir = expandHomeStr(ts(taskField(id, 'dir') || ''));
@@ -1666,7 +1667,7 @@ function cmdBrief(id) {
     let msg = `Task: この session は ${id} (${typeLabel(type)}) を担当 (\`claude-task show ${id}\`)。`;
     switch (type) {
       case 'analysis':
-        if (autoAnalysis(limitRelease(), readTask(id))) { msg += analysisBrief(id); break; }
+        if (autoAnalysis(bankaiMode(), readTask(id))) { msg += analysisBrief(id); break; }
         msg += `まず調べて結論を出す。修正が不要なら \`claude-task done ${id} <問題なし|issue や Slack の URL|plan のパス>\` で閉じる (タスクは done で消えるので、残す結論は先に plan の research-*.md か issue に書く)。修正が要ると分かったら、閉じずにこの session で続ける: \`claude-task set ${id} type=work\` で作業に変え (title が調査のままなら \`title=\` も直す)、Worktree Rule に従って修正し、作業の完了手順 (\`claude-task brief ${id}\`) で閉じる。/hadou で別タスクに積むのは、別 repo の修正・複数タスクに分かれる修正・今はやらない修正だけ (すぐやる分は「起動まで」で積む)`;
         break;
       case 'request':
@@ -1751,16 +1752,17 @@ async function cmdPrs(args) {
 // 候補は起動可能 (queued・未ブロック・日付ゲート外) な作業だけ。成果物が PR でない種別 (分析・依頼・epic) は自動起動しない。
 // 親 epic が開始待ちの子は候補から外す (日付ゲートは親から引き継がれないため、ここで止める)。
 // 並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順。優先度は順だけを決める
-// 限定解除 (limit-release) が有効な間は、人の確認待ちの作業を枠から外し、dir で絞った範囲だけを数える・起動する (期限が来れば通常に戻る)
-const DISPATCH_SLOTS = 3, RELEASE_SLOTS = 5;
-const slotsOf = mode => mode ? mode.slots ?? RELEASE_SLOTS : DISPATCH_SLOTS;
-const limitReleaseFile = () => `${TASKS_DIR}/limit-release.json`;
-function limitRelease() {
+// 卍解している間 (bankai on) は、空いた枠に次の作業を起動し続ける。dir で絞った範囲だけを数える・起動する (期限が来れば通常に戻る)。
+// 卍解は人の確認待ちの作業も枠に数えるので、答えが無ければ枠が埋まって止まる。限定解除 (--limit) は枠を増やし、確認待ちを枠から外して止まらずに回す
+const DISPATCH_SLOTS = 3, LIMIT_SLOTS = 5;
+const slotsOf = mode => mode?.slots ?? (mode?.limit ? LIMIT_SLOTS : DISPATCH_SLOTS);
+const bankaiFile = () => `${TASKS_DIR}/bankai.json`;
+function bankaiMode() {
   let m;
-  try { m = readJson(limitReleaseFile()); } catch { return null; }
+  try { m = readJson(bankaiFile()); } catch { return null; }
   return m && m.until > epochNow() ? m : null;
 }
-const releasedTask = (m, t) => !!m && t.type === 'work' && (!m.dirs.length || m.dirs.some(d => ts(t.dir).includes(d))) && !m.skip.includes(t.id);
+const releasedTask = (m, t) => !!m?.limit && t.type === 'work' && (!m.dirs.length || m.dirs.some(d => ts(t.dir).includes(d))) && !m.skip.includes(t.id);
 // 頼んでも進まないだけの要確認 (人の答えを待っているとは限らない。利用上限で落ちた session もここに来る)
 const HOLD_STUCK = /回依頼しても|エラーで|変化なし|^session 終了/;
 // 人の確認待ちの理由 ('' なら確認待ちではない)。session が動いている間は、答えをもらって進んでいるとみなす
@@ -1800,14 +1802,14 @@ async function hardBlockers(tasks) {
     return [t.id, t.blocking.filter((_, i) => !ok[i])];
   })));
 }
-// 分析の自動起動 (限定解除中だけ)。PR が無く「PR が ready になるまで」で数えられないので、作業の枠とは別に持つ。
+// 分析の自動起動 (卍解中だけ)。PR が無く「PR が ready になるまで」で数えられないので、作業の枠とは別に持つ。
 // 対象は優先度 2 以上と、issue から積んだもの (実装の前に実環境の確認が要る)。それ以外の分析は人が始める
 const ANALYSIS_SLOTS = 1;
 const autoAnalysis = (mode, t) => !!mode && t.type === 'analysis' && (Number(t.priority) <= 2 || ts(t.body).includes(INTAKE_MARK))
   && (!mode.dirs.length || mode.dirs.some(d => ts(t.dir).includes(d))) && !mode.skip.includes(t.id);
 async function dispatchPlan(slots, mode) {
   const e = await enriched({ repos: 'none' });
-  // 優先度 1 (復旧) は枠に数えず、件数の制限なしで起動する (urgent)。自己修正 (repair) は限定解除の範囲と除外にも左右されない
+  // 優先度 1 (復旧) は枠に数えず、件数の制限なしで起動する (urgent)。自己修正 (repair) は卍解の範囲と除外にも左右されない
   const isUrgent = t => t.priority === 1;
   const inScope = t => t.repair === true || !mode?.dirs?.length || mode.dirs.some(d => t.dir.includes(d));
   const skip = new Set(mode?.skip ?? []);
@@ -1834,7 +1836,7 @@ async function dispatchPlan(slots, mode) {
   const holds = mode ? heldIds() : new Set();
   const occupying = [], released = [], urgent = [];
   for (const o of inSlot) {
-    const wait = mode ? humanWait(byId.get(o.id), holds) || (waitingBooked(byId.get(o.id), epochNow(), BOOKED_FREE_SEC) ? BOOKED_WAIT : '') : '';
+    const wait = mode?.limit ? humanWait(byId.get(o.id), holds) || (waitingBooked(byId.get(o.id), epochNow(), BOOKED_FREE_SEC) ? BOOKED_WAIT : '') : '';
     if (wait) released.push({ ...o, wait }); else (isUrgent(o) ? urgent : occupying).push(o);
   }
 
@@ -1851,7 +1853,7 @@ async function dispatchPlan(slots, mode) {
   const normal = candidates.filter(t => !isUrgent(t));
   const ana = open.filter(t => autoAnalysis(mode, t) && t.gate !== 'start' && t.gate !== 'hold');
   // 人の答え待ちと予約待ちは枠を空ける (作業と同じ)
-  const anaBusy = ana.filter(t => t.status === 'running' && !humanWait(t, holds) && !waitingBooked(t, epochNow(), BOOKED_FREE_SEC))
+  const anaBusy = ana.filter(t => t.status === 'running' && !(mode?.limit && (humanWait(t, holds) || waitingBooked(t, epochNow(), BOOKED_FREE_SEC))))
     .map(t => ({ ...brief(t), live: t.live, stage: '分析', prs: [], reason: '結論が出ていない' }));
   const anaPicks = sortBy(ana.filter(t => t.status === 'queued' && !t.blocked && !(t.blocking ?? []).length), t => [t.priority, tnum(t)])
     .slice(0, Math.max(0, ANALYSIS_SLOTS - anaBusy.length)).map(pick);
@@ -1867,32 +1869,33 @@ async function dispatchPlan(slots, mode) {
 }
 
 const localStamp = sec => { const d = new Date(sec * 1000); return `${ymd(d)}T${p2(d.getHours())}:${p2(d.getMinutes())}`; };
-const modeLine = m => `限定解除 (確認待ちを枠に数えない) · ${localStamp(m.until)} まで · 範囲 ${m.dirs.length ? m.dirs.join(', ') : 'すべて'} · 枠 ${slotsOf(m)}${m.skip.length ? ` · 除外 ${m.skip.join(', ')}` : ''}`;
-function cmdLimitRelease(args) {
+const modeLine = m => `${m.limit ? '限定解除 (確認待ちを枠に数えない)' : '卍解 (確認待ちも枠に数える)'} · ${localStamp(m.until)} まで · 範囲 ${m.dirs.length ? m.dirs.join(', ') : 'すべて'} · 枠 ${slotsOf(m)}${m.skip.length ? ` · 除外 ${m.skip.join(', ')}` : ''}`;
+function cmdBankai(args) {
   const op = args[0] ?? '';
-  if (op === '') { const m = limitRelease(); out(m ? modeLine(m) : '通常 (限定解除は無効)'); return; }
+  if (op === '') { const m = bankaiMode(); out(m ? modeLine(m) : '通常 (卍解していない)'); return; }
   if (op === 'off') {
-    if (args.length > 1) die(`limit-release: 不明な引数 ${args[1]}`);
-    fs.rmSync(limitReleaseFile(), { force: true });
+    if (args.length > 1) die(`bankai: 不明な引数 ${args[1]}`);
+    fs.rmSync(bankaiFile(), { force: true });
     out('通常に戻しました');
     return;
   }
-  if (op !== 'on') die('limit-release: on / off (引数なしで表示)');
-  const m = { dirs: [], skip: [], slots: null, until: epochNow() + 86400 };
+  if (op !== 'on') die('bankai: on / off (引数なしで表示)');
+  const m = { limit: false, dirs: [], skip: [], slots: null, until: epochNow() + 86400 };
   for (let i = 1; i < args.length; i += 2) {
+    if (args[i] === '--limit') { m.limit = true; i--; continue; }
     const k = args[i], v = args[i + 1] ?? '';
-    if (!['--dirs', '--skip', '--slots', '--until'].includes(k)) die(`limit-release: 不明な引数 ${k}`);
-    if (v === '') die(`limit-release: ${k} の値が必要です`);
+    if (!['--dirs', '--skip', '--slots', '--until'].includes(k)) die(`bankai: 不明な引数 ${k}`);
+    if (v === '') die(`bankai: ${k} の値が必要です`);
     if (k === '--dirs') m.dirs = csvToArr(v);
     else if (k === '--skip') { m.skip = csvToArr(v); m.skip.forEach(requireTask); }
-    else if (k === '--slots') { if (!/^[0-9]+$/.test(v)) die('limit-release: --slots は 0 以上の整数'); m.slots = Number(v); }
+    else if (k === '--slots') { if (!/^[0-9]+$/.test(v)) die('bankai: --slots は 0 以上の整数'); m.slots = Number(v); }
     else {
       const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v) ? Date.parse(v) / 1000 : NaN;
-      if (!(at > epochNow())) die('limit-release: --until は未来の YYYY-MM-DDTHH:MM');
+      if (!(at > epochNow())) die('bankai: --until は未来の YYYY-MM-DDTHH:MM');
       m.until = at;
     }
   }
-  writeJsonAtomic(limitReleaseFile(), m);
+  writeJsonAtomic(bankaiFile(), m);
   out(modeLine(m));
 }
 
@@ -1925,11 +1928,13 @@ function holdLock(name) {
   }
   return false;
 }
+const isRepair = t => readTask(t.id).repair === true;
 async function cmdDispatch(args) {
-  const mode = limitRelease();
-  let slots = slotsOf(mode), launch = false, json = false;
+  const mode = bankaiMode();
+  let slots = slotsOf(mode), launch = false, json = false, repairs = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--launch') launch = true;
+    else if (args[i] === '--repairs') repairs = true;
     else if (args[i] === '--json') json = true;
     else if (args[i] === '--slots') {
       const v = args[++i];
@@ -1940,6 +1945,8 @@ async function cmdDispatch(args) {
   // 解放と見張りの両方が起動するので、同時に走って同じ作業や枠を超える数を起動しないよう、起動は 1 つずつにする
   if (launch && !holdLock('dispatch')) { out(json ? toJSON({ busy: true }) : '別の解放が起動中 (今回は何もしない)'); return; }
   let plan = await dispatchPlan(slots, mode);
+  // 自己修正だけを起動する (作業も分析も始めず、補充もしない)
+  if (repairs) Object.assign(plan, { free: 0, picks: [], analysis_picks: [], urgent_picks: plan.urgent_picks.filter(isRepair) });
   // 重い間は復旧だけを起動する
   const hot = launch ? machineHot() : '';
   if (hot) Object.assign(plan, { hot, free: 0, picks: [], analysis_picks: [] });
@@ -2011,7 +2018,7 @@ async function cmdDispatch(args) {
   if (refill.length) L.push('', '■ 入口から補充した', ...refill.map(x => `  ${x}`));
   if (starved) L.push('', `■ 尽きた`, `  ${starved}`);
   L.push('', launch ? '■ 起動した' : '■ 起動する (--launch で実行)');
-  if (!plan.picks.length) L.push(hot ? `  (マシンが重いので起動しない: ${hot})` : plan.free === 0 ? '  (空きなし)' : '  (候補なし)');
+  if (!plan.picks.length) L.push(repairs ? '  (自己修正だけを起動する)' : hot ? `  (マシンが重いので起動しない: ${hot})` : plan.free === 0 ? '  (空きなし)' : '  (候補なし)');
   for (const t of plan.picks) {
     const res = launch ? plan.launched.find(x => x.id === t.id) : null;
     L.push(line(t) + (res ? (res.error ? `  — 失敗: ${res.error}` : `  — ${res.backend ?? ''}${res.existing ? ' (既存)' : ''}`) : ''));
@@ -2082,7 +2089,7 @@ async function laneEvents(w, mode) {
     lanes[t.id] = t.stage === '分析' ? `(分析) ${t.title}` : t.title;
     if (t.live === 'busy') continue;
     const task = readTask(t.id);
-    // 人の答え待ちは調整役に渡さない (通常は回収が人に知らせ、限定解除中は枠から外れている)
+    // 人の答え待ちは調整役に渡さない (回収が人に知らせる。限定解除中は枠から外れている)
     if (humanWait({ ...task, live: t.live }, holds)) continue;
     // thread は 1 回だけ読み、同じ値で判定する (読み直すと、その間に起きた thread を取り違える)
     const cur = { ...task, live: t.live }, th = threadOf(cur);
@@ -2101,24 +2108,19 @@ async function laneEvents(w, mode) {
     // 続く間は間隔を倍にして拾い直す
     else if (away >= base) once(`idle ${t.id} ${Math.floor(Math.log2(away / base))}`, `${away} 分動いていない${t.live === 'exited' && th?.running ? ' (session は終了し、thread は実行中のまま)' : ''}: ${where}`);
   }
-  for (const [id, title] of Object.entries(w.lanes)) {
-    if (id in lanes || p.released.some(t => t.id === id) || !isFile(taskFile(id))) continue;
-    const t = readTask(id), prs = await Promise.all(words((t.prs ?? []).map(jqRaw)).map(viewPr));
-    const ready = prs.filter(x => x.state === 'OPEN' && x.draft === false);
-    if (ready.length) notices.push({ id, title: 'PR が ready になった', msg: title, url: ready[0].url });
-  }
   // 尽きたら人に 1 回知らせる (続く間と、埋まってもまた 6 時間以内に尽きたときは知らせ直さない)。直せる不具合ではないので調整役には渡さない
   // 重い間は枠が空いたままで正しい。人には HOT_QUIET_SEC に 1 回だけ知らせる
   const hot = machineHot(), hotTold = w.seen.hot ?? 0;
   if (hot && nowe - hotTold >= HOT_QUIET_SEC) notices.push({ id: '', title: 'マシンが重い', msg: `${hot}。軽くなるまで新しい作業と直しは起動しない (動いているものは続ける)`, url: '' });
   if (hot || nowe - hotTold < HOT_QUIET_SEC) seen.hot = hot && nowe - hotTold >= HOT_QUIET_SEC ? nowe : hotTold;
-  const starved = p.free > 0 ? starvedNow() : '', told = w.seen.starved ?? 0;
+  // 自動で起動するのは卍解中だけなので、それ以外で枠が空いていても異常とみなさない
+  const starved = mode && p.free > 0 ? starvedNow() : '', told = w.seen.starved ?? 0;
   if (starved) {
     seen.starved = nowe;
     if (nowe - told >= STARVED_QUIET_SEC) notices.push({ id: '', title: '作業が尽きた', msg: starved, url: '' });
   } else if (nowe - told < STARVED_QUIET_SEC) seen.starved = told;
   // 空きは解放 (10 分ごと) が補充まで含めて埋める。続けて空いているときだけ拾う
-  if (p.free > 0 && !starved && !hot) {
+  if (mode && p.free > 0 && !starved && !hot) {
     seen.free = w.seen.free ?? nowe;
     if (nowe - seen.free > 25 * 60) once('free-long', `枠が ${p.free} つ空いたまま (起動可能 ${p.picks.length + p.waiting} 件)。解放か補充が止まっていないか`);
   }
@@ -2129,7 +2131,7 @@ async function laneEvents(w, mode) {
     if (t && t.id in lanes) continue;
     const idle = Math.floor((nowe - Date.parse(x.updatedAt) / 1000) / 60), name = `${t ? `${t.id} ` : ''}${x.title} (thread ${x.threadId})`;
     if (x.waitingForInput) {
-      // 答えられるのは人だけなので、調整役を通さずに知らせ、続く間は 1 日 1 回思い出させる。限定解除の範囲の作業は、通常に戻るまで知らせない
+      // 答えられるのは人だけなので、調整役を通さずに知らせ、続く間は 1 日 1 回思い出させる。卍解の範囲の作業は、通常に戻るまで知らせない
       const sig = `ask ${x.threadId} ${x.latestRunId}`, told = w.seen[sig] ?? 0;
       const tell = idle >= THREAD_ASK_MIN && nowe - told >= 86400 && !(t && releasedTask(mode, t));
       if (tell) notices.push({ id: t?.id ?? '', title: '返事を待っている', msg: `${x.title} (${idle} 分前から)`, url: '' });
@@ -2144,30 +2146,31 @@ async function laneEvents(w, mode) {
   if (head && epochNow() - head.at >= FIX_QUEUE_STUCK_SEC) once(`fix-queue ${head.ref} ${head.at}`, `直しの順番待ちが進んでいない: 先頭 ${head.id} ${head.ref} が ${Math.floor((epochNow() - head.at) / 3600)} 時間待ち、列 ${head.count} 件 — 動いている直しの thread が止まっていないかを見る`);
   for (const x of brokenWorkflows()) once(`workflow ${x.run}`, `定期実行が止まった: ${x.name} (${x.status}) ${cpSlice(x.note, 0, 200)} — t3 workflow show ${x.run}`);
   return { handle, notices, lanes, seen, starved, hot, // 起動できる作業が足りなくても、空きがあれば解放を呼ぶ (入口からの補充は解放がする)。尽きているときは 10 分ごとの解放に任せる
-    launch: (hot ? 0 : (intakeSources().length && !starved ? p.free : p.picks.length) + p.analysis_picks.length) + p.urgent_picks.length, used: p.used, slots: p.slots };
+    // 卍解中でなければ、始めるのは自己修正だけ (作業は人が指示したときだけ始める)
+    launch: !mode ? p.urgent_picks.filter(isRepair).length : (hot ? 0 : (intakeSources().length && !starved ? p.free : p.picks.length) + p.analysis_picks.length) + p.urgent_picks.length, used: p.used, slots: p.slots };
 }
 async function cmdLanes(args) {
   const op = args[0] ?? '';
   if (args.length > 1 || !['', '--take', '--ack'].includes(op)) die(`lanes: 不明な引数 ${args.join(' ')}`);
-  const mode = limitRelease();
+  const mode = bankaiMode();
   if (op === '') {
-    const r = await laneEvents({ lanes: {}, seen: {}, peek: true }, mode);
+    const r = await laneEvents({ seen: {}, peek: true }, mode);
     out([`枠 ${r.used}/${r.slots}${mode ? ` · ${modeLine(mode)}` : ''}`, ...Object.entries(r.lanes).map(([id, t]) => `  ${id}  ${t}`), ...(r.hot ? [`■ マシンが重い (起動を止めている): ${r.hot}`] : []), ...(r.starved ? [`■ 尽きた: ${r.starved}`] : []), ...r.handle.map(x => `■ ${x}`)].join('\n'));
     return;
   }
-  let w = { lanes: {}, seen: {}, handle: [], taken_at: 0, mode: false };
+  let w = { seen: {}, handle: [], taken_at: 0, mode: false };
   try { w = { ...w, ...readJson(laneWatchFile()) }; } catch { /* 初回 */ }
   if (op === '--ack') { writeJsonAtomic(laneWatchFile(), { ...w, handle: [], taken_at: 0 }); out('済み'); return; }
   const stale = cancelStaleRuns();
   const nowe = epochNow(), r = await laneEvents(w, mode);
-  if (w.mode && !mode) r.notices.push({ id: '', title: '限定解除が終わった', msg: '通常の卍解に戻りました。確認待ちはこれから通知します', url: '' });
+  if (w.mode && !mode) r.notices.push({ id: '', title: '卍解が終わった', msg: '自動の起動を止めました。起動済みの作業は PR が ready になるまで進めます', url: '' });
   const pending = unique([...w.handle, ...r.handle]);
   const give = pending.length > 0 && nowe - w.taken_at >= LANES_RETAKE_SEC;
-  writeJsonAtomic(laneWatchFile(), { lanes: r.lanes, seen: r.seen, handle: pending, taken_at: give ? nowe : pending.length ? w.taken_at : 0, mode: !!mode });
+  writeJsonAtomic(laneWatchFile(), { seen: r.seen, handle: pending, taken_at: give ? nowe : pending.length ? w.taken_at : 0, mode: !!mode });
   let project = '';
   try { project = JSON.parse(fs.readFileSync(LOCAL_CONFIG, 'utf8')).lanes?.project ?? ''; } catch { /* 未設定 */ }
   const text = `枠 ${r.used}/${r.slots}${pending.length ? `、手が要る ${pending.length} 件${give ? '' : ' (調整役の結果待ち)'}` : ''}${r.notices.length ? `、通知 ${r.notices.length} 件` : ''}${stale ? `、古い一時停止を取り消し ${stale} 件` : ''}${r.hot ? `、マシンが重い (${r.hot})` : ''}`;
-  out(toJSON({ text, handle: give ? pending : [], notices: r.notices, limit_release: !!mode, project, launch: r.launch }));
+  out(toJSON({ text, handle: give ? pending : [], notices: r.notices, bankai: !!mode, project, launch: r.launch }));
 }
 
 // ---------------------------------------------------------------------------
@@ -3214,7 +3217,7 @@ async function cmdCollect(args) {
   } else for (const k of Object.keys(state)) if (k.startsWith('stalled:')) seen.add(k);
   // 要確認のまま日をまたいだものは、1 日 1 回思い出させる (知らせ方は呼び出し側が決める)
   // 限定解除中の範囲のものは知らせずに印 (muted) を残し、通常に戻った最初の回にまとめて知らせる
-  const mode = limitRelease(), byTask = new Map(e.tasks.map(t => [t.id, t]));
+  const mode = bankaiMode(), byTask = new Map(e.tasks.map(t => [t.id, t]));
   const quiet = x => byTask.has(x.id) && releasedTask(mode, byTask.get(x.id));
   R.muted = R.held.filter(quiet);
   R.held = R.held.filter(x => !quiet(x));
@@ -3926,7 +3929,7 @@ async function main(argv) {
     case 'dispatch': await cmdDispatch(a); break;
     case 'repair': cmdRepair(a); break;
     case 'lanes': await cmdLanes(a); break;
-    case 'limit-release': cmdLimitRelease(a); break;
+    case 'bankai': cmdBankai(a); break;
     case 'stage': await cmdStage(a); break;
     case 'send': cmdSend(a); break;
     case 'collect': await cmdCollect(a); break;

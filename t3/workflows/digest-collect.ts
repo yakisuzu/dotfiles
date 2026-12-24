@@ -1,6 +1,6 @@
 // 消化する (回収): 止まったものを拾う。基準を満たした draft を ready にし、ready の PR の残件と、枠の中 (起動済みで PR が ready になる前) で止まっている作業を担当 session に戻す。タスクの無い自分の PR (止まっている draft と、残件のある ready) は引き取って起動する。戻せないものは人に通知し、残っている間は 1 日 1 回思い出させる
 // 残件の数え方・歯止め・届け方は `claude-task collect` が決める。merge 済みのタスクは、下の「確-片付け」を始めて残を issue にし、閉じる (workflow は file をまたいで呼べないので同じ file に置く)
-import { cli, headline, limitReleased, workHours } from "./_lib.ts";
+import { cli, headline, bankaiOn, workHours } from "./_lib.ts";
 
 // 回収: ready の PR に残件 (CI の失敗、未解決の review thread、conflict、評価報告の指摘) があれば、担当 session に次の方針で対応を頼む
 const collectInstructions = `
@@ -8,7 +8,7 @@ const collectInstructions = `
 PR の目的の範囲内で確かめられる指摘と CI の失敗は、直して検証し、1 回の push にまとめ、thread に返信します。
 別の自動処理が人に引き渡した項目があれば、引き渡しのコメントを読み、この環境で確かめられるもの (テストの実行など、向こうの環境で検証できなかったもの) を直します。
 評価報告が無ければ、repo の評価の skill をこの環境で実行して今の head の報告を付けます。報告に important・nit・UT 追加候補が残っていれば、0 件になるまで直して再評価します。CI に評価の workflow が無い repo でも、skill をこの環境で実行すれば PR に報告を付けられます (session で skill が有効でなければ、skill の本文を読んで同じ手順で行う)。実行してみて付けられなかったときだけ、その理由を人に残します。conflict は base branch を merge commit で取り込んで解消します。
-仕様・設計の判断が要る / PR の目的の外に広がる / 外との契約が変わる / 確かめる手段が無い指摘は、直さずに thread へ理由と決めてほしい点を返信して残します。
+仕様・設計の方針が割れる指摘は、保守的で後から変えやすい案で直し、選んだ理由を thread に返信します。PR の目的の外に広がる / 元に戻せない操作が要る / 確かめる手段が無い指摘は、直さずに thread へ理由と決めてほしい点を返信して残します。
 PR は ready のまま直します (draft に戻さない)。force push と PR の merge はしません。
 `;
 
@@ -19,7 +19,7 @@ const stalledInstructions = `
 - 今の head に対する評価報告で、important・nit・UT 追加候補が 0 件 (評価報告の仕組みが無い repo はセルフレビューの指摘が 0 件)
 - CI がすべて成功、conflict なし、未 resolve の thread が 0 件
 1 周で終わらず、残っている限り続けます。CI や再評価の結果は待ってから判断します。ブラウザ未実施と検証不能は ready を止めません (PR 本文に残します)。
-仕様・設計の判断が要る / タスクの目的の外に広がる / 外との契約が変わる / 確かめる手段が無いときは、進めずに止まって人に残します。
+仕様・設計の方針が割れたら、保守的で後から変えやすい案で進め、理由を PR 本文に書きます。元に戻せない操作が要る / 権限が無い / 確かめる手段が無いときだけ、止まって人に残します。
 PR の merge と force push はしません。
 `;
 
@@ -98,10 +98,10 @@ const Report = Schema.Struct({
 
 export const collect = T3.workflow(
   "消-回収",
-  { version: 11, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
+  { version: 13, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     // 時間帯の外では、起動済みの作業を ready まで進めることだけをする (新しい起動・片付け・ready の PR の直しはしない)
-    const all = workHours() || (yield* limitReleased());
+    const all = workHours() || (yield* bankaiOn());
     const out = yield* cli("claude-task collect", 'claude-task collect --json $SCOPE --instructions "$INSTRUCTIONS" --stalled-instructions "$STALLED" --away-instructions "$AWAY"',
       { SCOPE: all ? "" : "--started", INSTRUCTIONS: collectInstructions, STALLED: stalledInstructions, AWAY: awayInstructions });
     const r = Schema.decodeUnknownSync(Report)(JSON.parse(out));
@@ -131,9 +131,9 @@ export const collect = T3.workflow(
 // 直しの順番: 回収が列に積んだ ready の PR の直しを、前のものが終わった分だけ届ける (同時に動かす数は claude-task が決める)
 export const drain = T3.workflow(
   "消-直しの順番",
-  { version: 1, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
+  { version: 2, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
-    if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
+    if (!workHours() && !(yield* bankaiOn())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
     const out = yield* cli("claude-task collect --drain", "claude-task collect --drain");
     if (!out.startsWith("依頼")) return yield* T3.skip(out);
     yield* T3.title(`直しの順番: ${headline(out)}`);

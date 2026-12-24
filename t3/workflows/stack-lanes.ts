@@ -1,9 +1,9 @@
-// 積む (見張り): レーンと定期実行を見張る。手が要るものがあるときだけ調整役の agent を起動して動かし、人に知らせるもの (PR が ready になった等) は Mac 通知する
-// 何を拾うか・渡し直しは `claude-task lanes` が決める。変化が無い回は agent を起動しない。常に有効 (限定解除中は時間帯も問わない)
-import { cli, limitReleased, MODEL, workHours } from "./_lib.ts";
+// 積む (見張り): レーンと定期実行を見張る。手が要るものがあるときだけ調整役の agent を起動して動かし、人に知らせるもの (返事待ち・作業が尽きた等) は Mac 通知する
+// 何を拾うか・渡し直しは `claude-task lanes` が決める。変化が無い回は agent を起動しない。夜間・休日も常に動き、止まった作業の復旧と仕組みの自己修正を続ける
+import { cli, MODEL } from "./_lib.ts";
 
 const Take = Schema.Struct({
-  text: Schema.String, handle: Schema.Array(Schema.String), limit_release: Schema.Boolean, project: Schema.String, launch: Schema.Number,
+  text: Schema.String, handle: Schema.Array(Schema.String), bankai: Schema.Boolean, project: Schema.String, launch: Schema.Number,
   notices: Schema.Array(Schema.Struct({ id: Schema.String, title: Schema.String, msg: Schema.String, url: Schema.String })),
 });
 
@@ -13,7 +13,7 @@ const brief = (t: typeof Take.Type) => `
 ## 見つけたもの
 ${t.handle.map((x) => `- ${x}`).join("\n")}
 
-いまは${t.limit_release ? "限定解除 (自走) 中です。担当 session が迷っている点は、PR の中で決められて取り消せる判断なら、保守的な案を決めて伝えます。" : "通常の運転です。仕様・設計の判断は決めずに、人に残させます。"}
+担当 session は、どのタスクも自走で PR を ready まで進めます。迷っている点は、PR の中で決められて取り消せる判断なら、保守的な案を決めて伝えます。${t.bankai ? "" : "いまは卍解していないので、タスクの新しい作業は起動しません (起動は人が指示したときだけ)。起動済みの作業の続きと、仕組みの自己修正は進めます。"}
 
 ## 進め方
 今の状態は \`claude-task lanes\`、タスクは \`claude-task show T-<n>\` で見ます。項目ごとに、担当 session の記録 (~/.claude/projects/*/<session_id>.jsonl の末尾)・PR・CI を読んで原因を確かめます。
@@ -24,7 +24,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 - 枠が空いたまま: \`claude-task dispatch\` と \`claude-task intake\` の出力で原因を見る。起動できるなら \`claude-task dispatch --launch\`
 - 定期実行が止まった: \`t3 workflow show <run>\` で原因を見る。次の回が正常に動いているか、一時的な失敗なら何もしない (副作用のある step を二重に実行しうるので、安易に resume しない)
 - 同じタスクの log に、同じ内容の依頼 (send) が 3 回以上あって進んでいない: もう頼まず、人に知らせる
-- 仕組みの不具合 (claude-task や定期実行が誤動作している、同じ止まり方が 2 つ以上のレーンや 2 回以上の点検で起きている): 症状を回避して終わりにせず、証拠を確かめて \`claude-task repair "<不具合を 1 行>" -- "<症状・証拠 (run や出力)・再現手順・分かっている原因>"\` で自己修正に積み、\`claude-task dispatch --launch\` で始める。1 件の作業だけの事情、T3 Code や外部サービス側の問題、証拠の無い推測は積まない。repair は、まず直近の自己修正の履歴を出して止まる。症状や誤っている判定・部品が同じもの、条件違いで似た形のものがあれば \`--again T-<n>\`、無ければ \`--new\` を付けて積み直す (迷ったら --again)。3 回直しても再発していれば起動せずに積むので、そのときは人に知らせる
+- 仕組みの不具合 (claude-task や定期実行が誤動作している、同じ止まり方が 2 つ以上のレーンや 2 回以上の点検で起きている): 症状を回避して終わりにせず、証拠を確かめて \`claude-task repair "<不具合を 1 行>" -- "<症状・証拠 (run や出力)・再現手順・分かっている原因>"\` で自己修正に積み、\`claude-task dispatch --launch --repairs\` で始める。1 件の作業だけの事情、T3 Code や外部サービス側の問題、証拠の無い推測は積まない。repair は、まず直近の自己修正の履歴を出して止まる。症状や誤っている判定・部品が同じもの、条件違いで似た形のものがあれば \`--again T-<n>\`、無ければ \`--new\` を付けて積み直す (迷ったら --again)。3 回直しても再発していれば起動せずに積むので、そのときは人に知らせる
 人の対応が要るもの (権限、進まない作業、自己修正で直らない不具合) だけ \`claude-task notify --task T-<n> "レーンの調整" "<何が起きていて、何をしてほしいか>"\` で知らせます (タスクに紐づかなければ --task を省く)。
 
 ## 守ること
@@ -36,9 +36,8 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 
 export const lanes = T3.workflow(
   "積-見張り",
-  { version: 7, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
+  { version: 10, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
-    if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
     // 点検そのものが動かないと自己修正も始まらないので、ここだけは claude-task を使わずに人へ知らせる
     const raw = yield* cli("claude-task lanes", `claude-task lanes --take || { osascript -e 'display notification "claude-task lanes が失敗しました。点検と自己修正が止まっています" with title "見張りが動かない"' >/dev/null 2>&1; exit 1; }`);
     const t = Schema.decodeUnknownSync(Take)(JSON.parse(raw));
@@ -46,8 +45,8 @@ export const lanes = T3.workflow(
     for (const [i, n] of t.notices.entries()) {
       yield* cli(`通知 ${i + 1}: ${n.title}`, 'claude-task notify $TASK "$TITLE" "$MSG" "$URL" && echo 通知した', { TASK: n.id ? `--task ${n.id}` : "", TITLE: n.title, MSG: n.msg, URL: n.url });
     }
-    // 空いた枠は、解放 (10 分ごと) を待たずに埋める (足りなければ入口から補充する)
-    if (t.launch > 0) yield* cli("空いた枠に起動する", "claude-task dispatch --launch", { CLAUDE_TASK_BACKENDS: "t3,tmux" });
+    // 卍解中は、空いた枠を解放 (10 分ごと) を待たずに埋める (足りなければ入口から補充する)。それ以外は、積まれた自己修正だけを始める
+    if (t.launch > 0) yield* cli(t.bankai ? "空いた枠に起動する" : "自己修正を始める", `claude-task dispatch --launch${t.bankai ? "" : " --repairs"}`, { CLAUDE_TASK_BACKENDS: "t3,tmux" });
     if (!t.handle.length) return t.text;
     if (!t.project) return `${t.text}\n調整役を動かせない (local.json に lanes.project が無い)\n${t.handle.join("\n")}`;
     // 失敗しても run を止めない。ack しないので、次の回以降に渡し直される
