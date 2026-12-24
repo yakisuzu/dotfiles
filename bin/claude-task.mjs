@@ -109,7 +109,7 @@
 //   claude-task dispatch [--slots N] [--launch] [--repairs] [--json]
 //                                    枠 (既定 3) まで作業タスクを起動する。既定は起動せず、枠の中のタスクと起動する候補を出すだけ (--launch で起動)。
 //                                    枠に数えるのは、session を起動してから PR が ready になるまでの作業タスク
-//                                    (PR なし・draft・PR を読めない = 枠の中。全 PR が draft でなければ枠を出る)。session の生死は問わない。
+//                                    (PR なし・draft・一度も読めていない PR = 枠の中。全 PR が draft でなければ枠を出る)。session の生死は問わない。
 //                                    日付ゲート中 (開始待ち / 保留中) のタスクは枠に数えない。
 //                                    優先度 1 (復旧) は枠に数えず、起動可能なものを件数の制限なしですべて起動する。
 //                                    待ち先 (blocked_by) の作業の PR がすべて ready か merge 済みなら、待ち先が閉じていなくても起動可能とみなす。
@@ -1691,13 +1691,22 @@ function cmdBrief(id) {
 
 // PR 1 本の事実を gh で取る (prs / dispatch が共有)
 const PR_FAIL = ['FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE'];
+// 通信の不調で読めなかったときだけ、間をあけて読み直す (PR が無い・認証切れ・利用上限は読み直しても変わらない)
+const GH_RETRY_MS = [2000, 5000];
+async function ghRead(args) {
+  for (let i = 0; ; i++) {
+    const r = await runAsync('gh', args);
+    if (r.code === 0 || i >= GH_RETRY_MS.length || /Could not resolve to|HTTP 40[134]|gh auth login|rate limit/i.test(r.stderr)) return r;
+    await new Promise(ok => setTimeout(ok, GH_RETRY_MS[i]));
+  }
+}
 async function viewPr(ref) {
   const verdict = c => alt(c.conclusion, '') !== '' ? c.conclusion : alt(c.state, '');
   const FAIL = PR_FAIL;
   const h = ref.indexOf('#');
   const repo = h < 0 ? ref : ref.slice(0, h), num = h < 0 ? ref : ref.slice(ref.lastIndexOf('#') + 1);
   // JSON は stdout だけから読む (gh は成功時も stderr に案内文を出すことがある)。読めない PR はその PR の error にして、他の PR は続ける
-  const r = await runAsync('gh', ['pr', 'view', num, '--repo', repo, '--json', 'state,url,title,mergedAt,isDraft,statusCheckRollup,comments']);
+  const r = await ghRead(['pr', 'view', num, '--repo', repo, '--json', 'state,url,title,mergedAt,isDraft,statusCheckRollup,comments']);
   if (r.code !== 0) return { ref, error: chomp(r.stderr) || chomp(r.stdout) };
   let pr;
   try { pr = JSON.parse(r.stdout); } catch (e) { return { ref, error: `gh の出力を JSON として読めません: ${e.message}` }; }
@@ -1713,6 +1722,57 @@ async function viewPr(ref) {
       author: alt(m.author?.login, ''), at: m.createdAt ?? null, body: typeof m.body === 'string' ? cpSlice(m.body, 0, 1500) : null,
     })),
   };
+}
+
+// 枠の計算に使う PR の状態。読めないときは、前に読めたときの状態を error つきで返す (一度も読めていなければ error だけ)。
+// 読めないことを「ready でない」とみなすと、通信の不調の間に ready の作業がすべて枠に戻り、起動が止まる
+// 5 分ごとに open の PR をすべて見るので、1 本ずつ読まずに 1 つの問い合わせにまとめる (1 本ずつだと GitHub の 1 時間の利用上限の大半を使う)
+const PR_BATCH = 50;
+async function viewPrs(refs) {
+  const R = new Map(), parts = [];
+  for (let i = 0; i < refs.length; i += PR_BATCH) parts.push(refs.slice(i, i + PR_BATCH));
+  await Promise.all(parts.map(async part => {
+    const q = part.map((ref, i) => {
+      const [repo, num] = ref.split('#'), [owner, name] = repo.split('/');
+      return `p${i}:repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name ?? '')}){pullRequest(number:${Number(num) || 0}){state isDraft mergedAt commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}`;
+    }).join(' ');
+    const r = await ghRead(['api', 'graphql', '-f', `query=query{${q}}`]);
+    // 一部の PR だけ読めないときは、gh は失敗を返しつつ、読めた分を stdout に出す
+    let data = null;
+    try { data = JSON.parse(r.stdout).data; } catch { /* 全体が読めない */ }
+    part.forEach((ref, i) => {
+      const p = data?.[`p${i}`]?.pullRequest;
+      if (!p) { R.set(ref, { ref, error: chomp(r.stderr) || 'PR が見つからない' }); return; }
+      const c = p.commits.nodes[0]?.commit.statusCheckRollup?.state;
+      R.set(ref, { ref, state: p.state, merged: !isNull(p.mergedAt), draft: p.isDraft, ci: !c ? 'none' : c === 'SUCCESS' ? 'pass' : ['PENDING', 'EXPECTED'].includes(c) ? 'pending' : 'fail' });
+    });
+  }));
+  return R;
+}
+const prLastFile = () => `${TASKS_DIR}/pr-last.json`;
+function prReader() {
+  let last = {};
+  try { last = readJson(prLastFile()); } catch { /* 初回 */ }
+  const fresh = {}, memo = new Map();
+  // 同時に頼まれた分は 1 回にまとめて読む
+  let batch = null;
+  const read = ref => {
+    if (!memo.has(ref)) {
+      batch ??= { refs: [], done: new Promise(ok => setImmediate(() => { const b = batch; batch = null; ok(viewPrs(b.refs)); })) };
+      batch.refs.push(ref);
+      memo.set(ref, batch.done.then(m => {
+        const p = m.get(ref);
+        return p.error ? { ...(last[ref] ?? {}), ref, error: p.error } : (fresh[ref] = p);
+      }));
+    }
+    return memo.get(ref);
+  };
+  // 今回見た PR だけを残す (終わったタスクの PR を溜めない)
+  const save = () => {
+    const next = Object.fromEntries([...memo.keys()].sort().flatMap(r => (fresh[r] ?? last[r]) ? [[r, fresh[r] ?? last[r]]] : []));
+    if (JSON.stringify(next) !== JSON.stringify(last)) writeJsonAtomic(prLastFile(), next);
+  };
+  return { read, save };
 }
 
 // 未完了タスクの PR の状態 (state / merge / CI / 直近 2 コメント) を JSON で出す。判断はチーム運用に依存しない事実だけに限る
@@ -1747,7 +1807,7 @@ async function cmdPrs(args) {
 // dispatch: 枠まで作業タスクを起動する (解放)
 // ---------------------------------------------------------------------------
 // 枠に数えるのは「session を起動してから PR が ready になるまで」の作業 (work) タスク。出入りは PR だけで決める:
-//   PR が無い / draft の PR がある / PR を読めない → 枠の中。全 PR が draft でない → 枠を出る
+//   PR が無い / draft の PR がある / 一度も読めていない PR がある → 枠の中。全 PR が draft でない → 枠を出る
 // 聞き返しで止まった session も、session が終了したものも、PR が ready になるまで枠を持つ (先に答える・片付ける圧にする)。
 // 候補は起動可能 (queued・未ブロック・日付ゲート外) な作業だけ。成果物が PR でない種別 (分析・依頼・epic) は自動起動しない。
 // 親 epic が開始待ちの子は候補から外す (日付ゲートは親から引き継がれないため、ここで止める)。
@@ -1786,14 +1846,14 @@ function heldIds() {
 }
 // 待ち先 (blocked_by) のうち、まだ着手を止めるもの。待ち先の作業の PR がすべて ready (draft でない open) か merge 済みなら、
 // 中身は読めるので止めない (merge の順序は PR 本文の「前提」で守る)。PR が無い・draft・読めない・閉じられたものは止める
-async function hardBlockers(tasks) {
+async function hardBlockers(tasks, read = prReader().read) {
   const seen = new Map();
   const readable = id => {
     if (!seen.has(id)) seen.set(id, (async () => {
       if (!isFile(taskFile(id))) return true;
       const b = readTask(id), refs = words((b.prs ?? []).map(jqRaw));
       if (b.type !== 'work' || !refs.length) return false;
-      return (await Promise.all(refs.map(viewPr))).every(p => p.merged === true || (p.state === 'OPEN' && p.draft === false));
+      return (await Promise.all(refs.map(read))).every(p => p.merged === true || (p.state === 'OPEN' && p.draft === false));
     })());
     return seen.get(id);
   };
@@ -1823,11 +1883,12 @@ async function dispatchPlan(slots, mode) {
   const started = open.filter(t => t.type === 'work' && t.status === 'running' && t.gate !== 'start' && t.gate !== 'hold' && inScope(t));
   const needGh = started.some(t => (t.prs ?? []).length > 0);
   if (needGh && !commandV('gh')) die('dispatch: gh が必要です');
+  const pr = prReader();
   const inSlot = (await Promise.all(started.map(async t => {
     const refs = words((t.prs ?? []).map(jqRaw));
     if (!refs.length) return { ...brief(t), live: t.live, stage: stg(t), prs: [], reason: 'PR なし' };
-    const prs = (await Promise.all(refs.map(viewPr))).map(p => ({ ref: p.ref, state: p.state ?? null, draft: p.draft ?? null, ci: p.ci ?? null, ...(p.error ? { error: p.error } : {}) }));
-    if (prs.some(p => p.error)) return { ...brief(t), live: t.live, stage: stg(t), prs, reason: 'PR を読めない' };
+    const prs = (await Promise.all(refs.map(pr.read))).map(p => ({ ref: p.ref, state: p.state ?? null, draft: p.draft ?? null, ci: p.ci ?? null, ...(p.error ? { error: p.error } : {}) }));
+    if (prs.some(p => p.draft === null)) return { ...brief(t), live: t.live, stage: stg(t), prs, reason: 'PR を読めない' };
     if (prs.some(p => p.draft === true)) return { ...brief(t), live: t.live, stage: stg(t), prs, reason: 'draft' };
     return null;
   }))).filter(x => x !== null);
@@ -1843,7 +1904,8 @@ async function dispatchPlan(slots, mode) {
   const dependents = id => open.filter(x => (x.blocking ?? []).includes(id)).length;
   const parentGated = t => t.parent !== '' && byId.get(t.parent)?.gate === 'start';
   const startable = open.filter(t => t.type === 'work' && t.status === 'queued' && t.gate === '' && !parentGated(t) && inScope(t) && (t.repair === true || !skip.has(t.id)));
-  const hard = await hardBlockers(startable);
+  const hard = await hardBlockers(startable, pr.read);
+  pr.save();
   const candidates = sortBy(
     startable.filter(t => !(hard.get(t.id)?.length)),
     // 優先度 4 (その他) の中では、すぐ終わるもの (quick) から
@@ -2034,6 +2096,8 @@ async function cmdDispatch(args) {
 // 人に知らせるもの (notices) は Mac 通知する。特定の session には頼らない。
 // handle は調整役が終えて --ack するまで残し、落ちたら (利用上限など) 30 分以上あけて次の回に渡し直す。状態は lane-watch.json
 const LANES_IDLE_MIN = 20, LANES_IDLE_CI_MIN = 60, LANES_RETAKE_SEC = 30 * 60;
+// PR や thread を読めないまま、これだけ続いたら「読めない」こと自体を拾う (認証切れなど、待っても直らないもの)
+const LANES_UNREAD_SEC = 30 * 60;
 // 起動できる作業も補充の候補も尽きた印 (dispatch --launch が書く。解放が止まっていれば古くなるので、25 分より前のものは信じない)
 const STARVED_FRESH_SEC = 25 * 60, STARVED_QUIET_SEC = 6 * 3600;
 const starvedFile = () => `${TASKS_DIR}/starved.json`;
@@ -2085,6 +2149,7 @@ async function laneEvents(w, mode) {
   const nowe = epochNow(), seen = {}, lanes = {}, handle = [], notices = [], holds = heldIds();
   // 同じ印は 1 回だけ拾う。印が消えたら忘れる
   const once = (sig, msg) => { seen[sig] = w.seen[sig] ?? nowe; if (!w.seen[sig]) handle.push(msg); };
+  const unread = [];
   for (const t of [...p.urgent, ...p.occupying, ...p.analysis]) {
     lanes[t.id] = t.stage === '分析' ? `(分析) ${t.title}` : t.title;
     if (t.live === 'busy') continue;
@@ -2093,6 +2158,14 @@ async function laneEvents(w, mode) {
     if (humanWait({ ...task, live: t.live }, holds)) continue;
     // thread は 1 回だけ読み、同じ値で判定する (読み直すと、その間に起きた thread を取り違える)
     const cur = { ...task, live: t.live }, th = threadOf(cur);
+    // 読めないものは、止まったとも続いているとも判定しない。前に拾った印は残す (読めるようになった回に拾い直さない)
+    const err = t.prs.find(x => x.error)?.error || th?.error;
+    if (err) {
+      for (const k of Object.keys(w.seen)) if (k.split(' ')[1] === t.id) seen[k] = w.seen[k];
+      seen[`unread ${t.id}`] ??= nowe;
+      if (nowe - seen[`unread ${t.id}`] >= LANES_UNREAD_SEC) unread.push(`${t.id} (${err.split('\n').at(-1)})`);
+      continue;
+    }
     const info = {}, away = Math.floor(sessionAwaySec(cur, nowe, info, th) / 60);
     const where = `${t.id} ${t.title} — ${t.reason}${t.prs.length ? ` ${t.prs.map(x => x.ref).join(' ')}` : ''} · 段 ${t.stage}`;
     // CI 待ちの session は idle になる (T3 では終了し、PR の見張りだけが残ることもある)。長引いたときだけ拾う
@@ -2108,6 +2181,7 @@ async function laneEvents(w, mode) {
     // 続く間は間隔を倍にして拾い直す
     else if (away >= base) once(`idle ${t.id} ${Math.floor(Math.log2(away / base))}`, `${away} 分動いていない${t.live === 'exited' && th?.running ? ' (session は終了し、thread は実行中のまま)' : ''}: ${where}`);
   }
+  if (unread.length) once('unread-long', `PR か thread を ${LANES_UNREAD_SEC / 60} 分読めず、止まっているか判定できない ${unread.length} 件: ${unread.join('、')}`);
   // 尽きたら人に 1 回知らせる (続く間と、埋まってもまた 6 時間以内に尽きたときは知らせ直さない)。直せる不具合ではないので調整役には渡さない
   // 重い間は枠が空いたままで正しい。人には HOT_QUIET_SEC に 1 回だけ知らせる
   const hot = machineHot(), hotTold = w.seen.hot ?? 0;
@@ -2473,7 +2547,7 @@ function threadOf(t) {
 // 終了した session の続きを T3 が持っているか。session のプロセスは待つ間に終了し、起きるときは thread の run が先に始まってから registry に載る。
 // そのため registry だけでは止まったと言えず、thread の実行中の run・PR の見張り (CI などが動けば起きる)・予約 (bookedRun) のどれかがあれば続いているとみなす。
 // run が残ったまま落ちたものは、sessionAwaySec が延び続けるので長引いたときに拾える。
-// session のプロセスの中の待ち (background の処理) は終了と一緒に失われるので数えない。thread を読めないときは続いていないとみなす
+// session のプロセスの中の待ち (background の処理) は終了と一緒に失われるので数えない。thread を読めないときは続いていないとみなす (見張りは、その前に判定を見送る)
 function threadCarries(t, th = threadOf(t)) {
   return t.live === 'exited' && !!th && !th.error && !th.archived && (th.running || th.watching || bookedRun(t));
 }
@@ -2695,7 +2769,7 @@ async function prFacts(ref) {
   let pr;
   // conflict の有無は、読まれてから GitHub が計算する。計算中 (UNKNOWN) なら少し待って読み直す
   for (let i = 0; ; i++) {
-    const r = await runAsync('gh', ['pr', 'view', num, '--repo', repo, '--json', 'state,url,title,isDraft,mergedAt,mergeable,updatedAt,headRefName,headRefOid,author,statusCheckRollup,labels']);
+    const r = await ghRead(['pr', 'view', num, '--repo', repo, '--json', 'state,url,title,isDraft,mergedAt,mergeable,updatedAt,headRefName,headRefOid,author,statusCheckRollup,labels']);
     if (r.code !== 0) return { ref, error: chomp(r.stderr) || chomp(r.stdout) };
     try { pr = JSON.parse(r.stdout); } catch (e) { return { ref, error: `gh の出力を JSON として読めません: ${e.message}` }; }
     if (pr.state !== 'OPEN' || pr.mergeable !== 'UNKNOWN' || i >= 2) break;
@@ -2881,7 +2955,9 @@ async function drainFixes(state, tasks, { dry = false } = {}) {
   for (const q of queue) {
     if (!live.has(q.id) || ['start', 'hold'].includes(gateOf(live.get(q.id), today()))) continue; // 待つ間に閉じた・保留にした
     if (free <= 0) { r.left.push(q); continue; }
-    if ((await viewPr(q.ref)).state !== 'OPEN') continue; // 待つ間に merge・close された
+    const pr = await viewPr(q.ref);
+    if (pr.error) { r.left.push(q); r.errors.push({ id: q.id, ref: q.ref, error: `PR を読めない (次の回に回す): ${pr.error}` }); continue; }
+    if (pr.state !== 'OPEN') continue; // 待つ間に merge・close された
     const d = deliver(q.id, q.msg, { spawnDir: q.spawn_dir, spawnBackend: q.spawn_dir ? 't3' : '', dry, ref: q.ref });
     if (d.ok) {
       free--;
