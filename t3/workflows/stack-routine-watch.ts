@@ -1,4 +1,4 @@
-// 人に渡す (ルーチンの見回り): クラウドのルーチンの最新の実行結果を見て、失敗と人の確認が要るものだけを通知する
+// 積む (ルーチンの見回り): クラウドのルーチンの最新の実行結果を見て、失敗と人の確認が要るものだけを通知する
 // 見回りの結果を置くページ・対象から外すルーチン・agent を動かす場所は git 外の設定 (local.json の routineWatch) から読む
 import { cli, MODEL, workHours } from "./_lib.ts";
 
@@ -37,7 +37,7 @@ const watchInstructions = (c: typeof Config.Type) => `
 `;
 
 export const routineWatch = T3.workflow(
-  "人に渡す-ルーチンの見回り",
+  "積-ルーチンの見回り",
   { version: 3, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours(10)) return yield* T3.skip("平日 10〜23 時以外は動かさない");

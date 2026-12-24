@@ -1,4 +1,4 @@
-// 確かめる (指示の見直し): 週に 1 回、この repo の指示を最上位のモデルで見直す。直しは別の agent が修正前と比べて監査し、悪くなった所は戻す。push と、決まりの意味が変わる案は人に渡す
+// 積む (指示の見直し): 週に 1 回、この repo の指示を最上位のモデルで見直す。直しは別の agent が修正前と比べて監査し、悪くなった所は戻す。push と、決まりの意味が変わる案は人に渡す
 // 何を見てどう直すかは skill (organize-config の review) が持つ。ここは、いつ・どの範囲を・どこまで進めるかだけを持つ
 import { cli, MODEL, workHours } from "./_lib.ts";
 
@@ -50,7 +50,7 @@ Skill \`organize-config\` の「直しの監査」に従います。差分は \`
 `;
 
 export const instructions = T3.workflow(
-  "確かめる-指示の見直し",
+  "積-指示の見直し",
   { version: 5, payload: T3.Tick, triggers: [T3.every("1 hour")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours(10)) return yield* T3.skip("平日 10〜23 時以外は動かさない");

@@ -68,19 +68,19 @@
   - 要確認のまま session が閉じられたら、ready になっていない作業は要確認を外して続きを頼む (置き去りにしない)。閉じた、とは tmux の session が終了して thread も無い / thread が対応済み (同じ thread に送る) / thread がアーカイブ済み (T3 の thread を起動し直す) のこと。前の session が人に残した一言は新しい thread に渡す。ready の PR の要確認は閉じても外さない。
   - 起動し直しに回数の上限は置かない (止まったままより、動かし続けて失敗を見せるほうがよい)。代わりに、点検・送信・起動の失敗は見送りに混ぜずエラーとして数え、中身が変わった回だけ Mac に通知する (同じエラーが続く間は鳴らさない)。
   - PR がすべて merge 済みのタスクは、workflow が担当 thread に残の issue 化と settle を頼み、そのあと `claude-task done` で閉じる。残は担当 thread の文脈にしか無いことがあるので、ここで issue にしないと失われる。settle を同じ依頼に含めるのは、thread に連絡すると settle が外れるため。頼めなくても done は進め、残を確かめられなかったことを人に知らせる。thread は途中で閉じることがあり、閉じても done を意味しない。done と判定するのは PR がすべて merge 済みのときだけ。片付けは回収とは別の workflow にし、同じタスクには 1 回だけ始める。
-- **名前は一周の中の位置で付ける**: workflow の名前は「<場面>-<目的>」にする (場面は `task-cycle-design.md` の 積む / 消化する / 確かめる / 人に渡す)。T3 の画面で、どの位置の定期実行かが名前で分かる。道具の名前 (`claude-task`) は入れない。
-- **目的ごとにファイルを分ける**: ファイル名も「<場面>-<目的>.ts」にする。共有する部品は `_lib.ts` に置く。別の workflow から始める workflow (回収が始める片付け) だけは、file をまたいで呼べないので同じ file に置く。
+- **名前は一周の中の位置で付ける**: workflow の名前は「<場面の 1 字>-<目的>」にする (積 / 仕 / 消 / 確。`task-cycle-design.md` の 積む / 仕分ける / 消化する / 確かめる)。T3 の画面で、どの位置の定期実行かが名前の頭で分かる。場面は、その仕事が残すもので決める: やること = 積 (監視・見回り・見直しを含む)、着手できるかの判定 = 仕、ready の PR = 消、ready の後の取り込み = 確。人への通知はどの場面でも起きるので、場面にしない。道具の名前 (`claude-task`) は入れない。
+- **目的ごとにファイルを分ける**: ファイル名は「<場面の英語>-<目的>.ts」にする (stack / sort / digest / verify)。共有する部品は `_lib.ts` に置く。別の workflow から始める workflow (回収が始める片付け) だけは、file をまたいで呼べないので同じ file に置く。
 
   | workflow | file | 中身 |
   |---|---|---|
-  | 積む-見つけて積む | `stack-find.ts` | `claude-task intake --add`。入口 (`intake.sources`) を見て、着手できる issue をタスクに積む。起動可能なタスクが上限 (`intake.max`、既定 50) に達していれば積まない (消化が詰まっている間に積みすぎないため)。人が積む分に上限は無い |
-  | 消化する-解放 | `digest-release.ts` | `claude-task dispatch --launch`。枠に空きがあれば起動する |
-  | 人に渡す-止まっているタスク | `handoff-tasks.ts` | `claude-task remind`。作業以外のタスクの放置を 1 日 1 回知らせる |
-  | 確かめる-回収 / 確かめる-片付け / 確かめる-直しの順番 | `verify-collect.ts` | `claude-task collect`。残件の差し戻し、要確認の通知、merge 後の片付け |
-  | 確かめる-見張り | `verify-lanes.ts` | `claude-task lanes --take`。止まったレーンと定期実行を見つけ、必要なときだけ調整役の agent を起動する。仕組みの不具合は自己修正に積む。PR が ready になったら通知する |
-  | 確かめる-指示の見直し | `verify-instructions.ts` | agent が週に 1 回、この repo の指示 (AGENTS.md・rules・skills・設計文書・定期実行の依頼文) を `organize-config` の review で見直す。直しは別の agent・別のモデルが、修正前と修正後を同じ場面で試し比べて監査し、悪くなった所は戻す (直した本人は、削った文が効いていたことに気づけないため)。push と、決まりの意味が変わる案は人に渡す |
-  | 人に渡す-ルーチンの見回り | `handoff-routine-watch.ts` | agent がクラウドのルーチンの最新結果を見て、失敗と確認待機だけ通知する。頼む文面は定義に書き、結果を置くページと除外するルーチンは `routineWatch` で注入する |
-  | 人に渡す-PR 一覧 | `handoff-pr-board.ts` | `claude-pr-board`。自分の ready の PR を「次にすること」で分けてページ (`t3/pages/status-board.html`) に出し、マージ候補とマージ前の確認が増えたら通知する。検索条件とページは `prBoard` で注入する |
+  | 積-見つける | `stack-find.ts` | `claude-task intake --add`。入口 (`intake.sources`) を見て、着手できる issue をタスクに積む。起動可能なタスクが上限 (`intake.max`、既定 50) に達していれば積まない (消化が詰まっている間に積みすぎないため)。人が積む分に上限は無い |
+  | 消-解放 | `digest-release.ts` | `claude-task dispatch --launch`。枠に空きがあれば起動する |
+  | 積-止まっているタスク | `stack-tasks.ts` | `claude-task remind`。作業以外のタスクの放置を 1 日 1 回知らせる |
+  | 消-回収 / 確-片付け / 消-直しの順番 | `digest-collect.ts` | `claude-task collect`。残件の差し戻し、要確認の通知、merge 後の片付け |
+  | 積-見張り | `stack-lanes.ts` | `claude-task lanes --take`。止まったレーンと定期実行を見つけ、必要なときだけ調整役の agent を起動する。仕組みの不具合は自己修正に積む。PR が ready になったら通知する |
+  | 積-指示の見直し | `stack-instructions.ts` | agent が週に 1 回、この repo の指示 (AGENTS.md・rules・skills・設計文書・定期実行の依頼文) を `organize-config` の review で見直す。直しは別の agent・別のモデルが、修正前と修正後を同じ場面で試し比べて監査し、悪くなった所は戻す (直した本人は、削った文が効いていたことに気づけないため)。push と、決まりの意味が変わる案は人に渡す |
+  | 積-ルーチンの見回り | `stack-routine-watch.ts` | agent がクラウドのルーチンの最新結果を見て、失敗と確認待機だけ通知する。頼む文面は定義に書き、結果を置くページと除外するルーチンは `routineWatch` で注入する |
+  | 確-PR 一覧 | `verify-pr-board.ts` | `claude-pr-board`。自分の ready の PR を「次にすること」で分けてページ (`t3/pages/status-board.html`) に出し、マージ候補とマージ前の確認が増えたら通知する。検索条件とページは `prBoard` で注入する |
 
 - **制約**: workflow は T3 の Labs 機能で、T3 が動いている間だけ実行される。起動条件に cron 式は無いので、間隔で起動して時間外は定義の中で skip する。
 

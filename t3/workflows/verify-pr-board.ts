@@ -1,4 +1,4 @@
-// 人に渡す (PR 一覧): 自分の ready の PR を「次にすること」で分けてページに出し、新しく動けるようになったものを通知する
+// 確かめる (PR 一覧): 自分の ready の PR を「次にすること」で分けてページに出し、新しく動けるようになったものを通知する
 // 集める・分ける・知らせる相手を選ぶのは `claude-pr-board`。LLM の agent が決めるのは「見なくてもマージしてよさそうか」「残る確認はマージ前か後か」「先に merge すべき PR」だけで、変化が無い回は agent を起動しない
 // ページの中身は t3/pages/status-board.html。検索条件と、結果を置くページは git 外の設定 (local.json の prBoard) から読む
 import { cli, MODEL, workHours } from "./_lib.ts";
@@ -61,7 +61,7 @@ ${criteria}` : ""}
 `;
 
 export const prBoard = T3.workflow(
-  "人に渡す-PR 一覧",
+  "確-PR 一覧",
   { version: 7, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours(10)) return yield* T3.skip("平日 10〜23 時以外は動かさない");

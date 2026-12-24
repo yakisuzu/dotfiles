@@ -1,4 +1,4 @@
-// 確かめる (見張り): レーンと定期実行を見張る。手が要るものがあるときだけ調整役の agent を起動して動かし、人に知らせるもの (PR が ready になった等) は Mac 通知する
+// 積む (見張り): レーンと定期実行を見張る。手が要るものがあるときだけ調整役の agent を起動して動かし、人に知らせるもの (PR が ready になった等) は Mac 通知する
 // 何を拾うか・渡し直しは `claude-task lanes` が決める。変化が無い回は agent を起動しない。常に有効 (限定解除中は時間帯も問わない)
 import { cli, limitReleased, MODEL, workHours } from "./_lib.ts";
 
@@ -35,7 +35,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 `;
 
 export const lanes = T3.workflow(
-  "確かめる-見張り",
+  "積-見張り",
   { version: 7, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");

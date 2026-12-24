@@ -1,5 +1,5 @@
-// 確かめる (回収): 止まったものを拾う。基準を満たした draft を ready にし、ready の PR の残件と、枠の中 (起動済みで PR が ready になる前) で止まっている作業を担当 session に戻す。タスクの無い自分の PR (止まっている draft と、残件のある ready) は引き取って起動する。戻せないものは人に通知し、残っている間は 1 日 1 回思い出させる
-// 残件の数え方・歯止め・届け方は `claude-task collect` が決める。merge 済みのタスクは、下の「確かめる-片付け」を始めて残を issue にし、閉じる (workflow は file をまたいで呼べないので同じ file に置く)
+// 消化する (回収): 止まったものを拾う。基準を満たした draft を ready にし、ready の PR の残件と、枠の中 (起動済みで PR が ready になる前) で止まっている作業を担当 session に戻す。タスクの無い自分の PR (止まっている draft と、残件のある ready) は引き取って起動する。戻せないものは人に通知し、残っている間は 1 日 1 回思い出させる
+// 残件の数え方・歯止め・届け方は `claude-task collect` が決める。merge 済みのタスクは、下の「確-片付け」を始めて残を issue にし、閉じる (workflow は file をまたいで呼べないので同じ file に置く)
 import { cli, headline, limitReleased, workHours } from "./_lib.ts";
 
 // 回収: ready の PR に残件 (CI の失敗、未解決の review thread、conflict、評価報告の指摘) があれば、担当 session に次の方針で対応を頼む
@@ -67,7 +67,7 @@ const Closed = Schema.Struct({
 });
 
 export const cleanup = T3.workflow(
-  "確かめる-片付け",
+  "確-片付け",
   { version: 3, payload: Schema.Struct({ id: Schema.String, title: Schema.String, thread: Schema.String }), triggers: [], concurrency: 3 }, // まとめて merge されても、session を一斉に起こさない
   (p) => Effect.gen(function* () {
     yield* T3.title(`片付け: ${p.id} ${p.title}`);
@@ -97,7 +97,7 @@ const Report = Schema.Struct({
 });
 
 export const collect = T3.workflow(
-  "確かめる-回収",
+  "消-回収",
   { version: 11, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     // 時間帯の外では、起動済みの作業を ready まで進めることだけをする (新しい起動・片付け・ready の PR の直しはしない)
@@ -130,7 +130,7 @@ export const collect = T3.workflow(
 
 // 直しの順番: 回収が列に積んだ ready の PR の直しを、前のものが終わった分だけ届ける (同時に動かす数は claude-task が決める)
 export const drain = T3.workflow(
-  "確かめる-直しの順番",
+  "消-直しの順番",
   { version: 1, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");

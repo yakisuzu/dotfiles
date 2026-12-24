@@ -4,7 +4,7 @@
 import { cli, headline, limitReleased, workHours } from "./_lib.ts";
 
 export const release = T3.workflow(
-  "消化する-解放",
+  "消-解放",
   { version: 2, payload: T3.Tick, triggers: [T3.every("10 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     if (!workHours() && !(yield* limitReleased())) return yield* T3.skip("平日 9〜23 時以外は動かさない");
