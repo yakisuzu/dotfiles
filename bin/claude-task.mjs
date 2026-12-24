@@ -56,6 +56,7 @@
 //                                    (body は起動時の最初のプロンプト。変更すると log に記録する)
 //                                    (blocked_by/prs はカンマ区切り。inbox に dir を入れると queued になる。waiting_on を入れると waiting になる)
 //                                    (start_on / hold_until は YYYY-MM-DD。空にすると外れる。変更は log に残す)
+//                                    (担当 session が自分の作業を queued に戻すには、日付ゲートか PR の無い待ち先が要る)
 //   claude-task log <id> <msg...>    ログ追記
 //   claude-task link <id> <session_id> [session_name] [t3_thread_id]
 //                                    session と紐付けて running にする (SessionStart hook が呼ぶ)
@@ -114,6 +115,7 @@
 //                                    優先度 1 (復旧) は枠に数えず、起動可能なものを件数の制限なしですべて起動する。
 //                                    待ち先 (blocked_by) の作業の PR がすべて ready か merge 済みなら、待ち先が閉じていなくても起動可能とみなす。
 //                                    候補は起動可能な作業だけ (分析・依頼・epic は自動起動しない。親 epic が開始待ちの子も外す)。
+//                                    候補に session や thread が残っていれば、そこへ続きを頼んで running にする (使えなければ起動し直す)。
 //                                    並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順
 //                                    --repairs は自己修正 (repair で積んだもの) だけを起動する。卍解中でないときに見張りが使う。
 //                                    --launch で候補が枠の空きに足りなければ、入口 (intake) から足りない数だけ積んで起動する (補充)。入口も空なら「尽きた」と理由を出す
@@ -1089,12 +1091,27 @@ function cmdSet(id, kvs) {
         if (!` ${STATUSES} `.includes(` ${val} `)) die(`set: status は ${STATUSES} のいずれか`);
         if (val === 'done' || val === 'dropped') die(`set: 完了 / 取り下げは claude-task done ${id} / drop ${id} (ファイルを消す)`);
         if (val === 'queued' && chomp(jqRaw(readJson(taskFile(id)).dir ?? null)) === '') die('set: dir 未定のまま queued にはできません');
+        if (val === 'queued') checkRequeue(id);
         updateTask(id, (t, at) => { t.status = val; pushLog(t, at, 'status -> ' + val); });
         break;
       default:
         die(`set: 変更できないキー: ${key}`);
     }
   }
+}
+
+// 担当 session が自分の作業を待ちに戻すときは、解放が飛ばす条件が要る。条件の無い queued は「続きを頼んでよい」なので、
+// 次の解放がまた頼み、戻すのと頼むのを繰り返すため。人や調整役が戻すのは止めない
+function checkRequeue(id) {
+  const t = readTask(id);
+  if (t.session_id === '' || t.session_id !== env.CLAUDE_CODE_SESSION_ID) return;
+  if (['start', 'hold'].includes(gateOf(t, today()))) return;
+  // PR のある作業は ready なら解放が止めないので、待ち先として数えない
+  const holds = b => { if (!isFile(taskFile(b))) return false; const x = readTask(b); return x.type !== 'work' || !(x.prs ?? []).length; };
+  if ((t.blocked_by ?? []).some(holds)) return;
+  die(`set: ${id} は担当している作業なので、条件なしで queued に戻すと次の解放がすぐ続きを頼みます。先に待ちの条件を残してください。`
+    + `日付が分かるなら claude-task set ${id} start_on=YYYY-MM-DD status=queued (その日に自動で再開。人に判断させるなら hold_until=)。`
+    + `分からないなら claude-task set ${id} waiting_on=<何を待つか> (status は waiting になる)。PR が ready の待ち先は blocked_by では止まりません`);
 }
 
 // 指定 epic を parent に持つタスク
@@ -1645,7 +1662,7 @@ function analysisBrief(id) {
     + `人が決めないと閉じられないとき・人の目での確認が要るとき・ログイン切れや権限なしで調べられないときは、分かった所までと、選択肢・推奨を issue か plan に書き、\`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して終える (done にも settle にもしない)`;
 }
 // 前提の扱い。前提が merge / production 反映されるまで待たせず、読める実装があれば進めさせる (順序は merge のときに守る)
-const DEPENDS_BRIEF = '【前提がある作業】前提の実装が merge 済み (production や qa に未反映でもよい) か、その PR が ready なら、待たずに着手して PR を ready まで進める。依頼文や issue に「production に出てから着手」とあっても同じ。前提の PR の内容を正として実装し、PR 本文に「前提: <owner>/<repo>#N を先に merge」(反映の順序が要るなら「production に出てから merge」) と書く。同じ repo の未 merge の PR が前提なら、その branch から切って stacked にする。待ってよいのは、前提の PR がまだ無い・draft で内容が固まっていないときと、本番の実データや反映後の計測そのものが作業のとき。';
+const DEPENDS_BRIEF = '【前提がある作業】前提の実装が merge 済み (production や qa に未反映でもよい) か、その PR が ready なら、待たずに着手して PR を ready まで進める。依頼文や issue に「production に出てから着手」とあっても同じ。前提の PR の内容を正として実装し、PR 本文に「前提: <owner>/<repo>#N を先に merge」(反映の順序が要るなら「production に出てから merge」) と書く。同じ repo の未 merge の PR が前提なら、その branch から切って stacked にする。待ってよいのは、前提の PR がまだ無い・draft で内容が固まっていないときと、本番の実データや反映後の計測そのものが作業のとき。待って queued に戻すなら start_on= (再開日) を、時期が分からないなら waiting_on= を残す。';
 // ready の後は回収が PR を読むので、session に見張らせない (待ちが残ると、止まっているように見える)
 const READY_BRIEF = '【ready にした後】PR の見張り (T3 の watch_pull_request など) を外し、merge を待たずに終える。その後の CI の失敗・指摘・conflict は回収が見つけて、この session に頼み直す。';
 function workRunnerBrief(id) {
@@ -2049,10 +2066,14 @@ async function cmdDispatch(args) {
     // 見張りが 1 回だけ人に知らせる
     if (starved) writeJsonAtomic(starvedFile(), { at: epochNow(), msg: starved }); else fs.rmSync(starvedFile(), { force: true });
     // launch は失敗時に終了するため、1 件ずつ別プロセスで呼ぶ (1 件の失敗で残りを止めない)
+    const launch = (id, ...opts) => {
+      const r = run(process.execPath, [SCRIPT, 'launch', ts(id), ...opts]);
+      if (r.code !== 0) return { id, error: chomp(r.stderr) || chomp(r.stdout) };
+      try { return JSON.parse(r.stdout); } catch { return { id, error: `launch の出力を読めません: ${chomp(r.stdout)}` }; }
+    };
     const launchOne = p => {
-      const r = run(process.execPath, [SCRIPT, 'launch', ts(p.id)]);
-      if (r.code !== 0) return { id: p.id, error: chomp(r.stderr) || chomp(r.stdout) };
-      try { return JSON.parse(r.stdout); } catch { return { id: p.id, error: `launch の出力を読めません: ${chomp(r.stdout)}` }; }
+      const o = launch(p.id);
+      return o.existing ? resumeQueued(p.id, o, launch) : o;
     };
     plan.urgent_launched = plan.urgent_picks.map(launchOne);
     plan.launched = plan.picks.map(launchOne);
@@ -2094,10 +2115,22 @@ async function cmdDispatch(args) {
   if (!plan.picks.length) L.push(repairs ? '  (自己修正だけを起動する)' : hot ? `  (マシンが重いので起動しない: ${hot})` : plan.free === 0 ? '  (空きなし)' : '  (候補なし)');
   for (const t of plan.picks) {
     const res = launch ? plan.launched.find(x => x.id === t.id) : null;
-    L.push(line(t) + (res ? (res.error ? `  — 失敗: ${res.error}` : `  — ${res.backend ?? ''}${res.existing ? ' (既存)' : ''}`) : ''));
+    L.push(line(t) + (res ? (res.error ? `  — 失敗: ${res.error}` : `  — ${res.backend ?? ''}${res.existing ? (res.resumed ? ' (続きを依頼)' : ' (実行中)') : ''}`) : ''));
   }
   if (plan.waiting > 0) L.push('', `ほかに起動可能な作業 ${plan.waiting} 件`);
   out(L.join('\n'));
+}
+
+// 起動候補 (queued) に移動先があるのは、着手したあと待ちに戻した作業。launch は移動先を返すだけなので、そこへ続きを頼んで running にする。
+// 移動先が使えなくなっていれば (アーカイブした thread など)、新しい session で起動し直す
+function resumeQueued(id, loc, launch) {
+  const d = deliver(id, `[${id}] 待ちに戻していた作業を再開する。claude-task show ${id} の依頼文と log (戻した理由) を読み、claude-task brief ${id} の手順で進める。`);
+  if (d.gone) return launch(id, '--fresh');
+  if (!d.ok && !d.skip) return { id, error: `既存の session に続きを頼めません: ${d.reason}` };
+  lock();
+  updateTask(id, (t, at) => { t.status = 'running'; pushLog(t, at, d.ok ? '解放: 待ちに戻していた作業の続きを頼んだ' : `解放: session は続いている (${d.reason})`); });
+  unlock();
+  return { ...loc, resumed: d.ok };
 }
 
 // ---------------------------------------------------------------------------
@@ -2827,7 +2860,7 @@ function deliver(id, msg, { spawnDir = '', spawnBackend = '', aliveOnly = false,
     }
   }
   if (aliveOnly) return { ok: false, id, skip: 'exited', reason: 'session が生きていない' };
-  if (spawnDir === '') return { ok: false, id, reason: '届け先がありません (session も thread も無く、起動する dir の指定も無い)' };
+  if (spawnDir === '') return { ok: false, id, gone: true, reason: '届け先がありません (session も thread も無く、起動する dir の指定も無い)' };
   if (dry) return logged('spawn', { dir: spawnDir });
   const name = field(t, 'session_name') || sessionName(field(t, 'title'));
   // spawn は失敗時に終了するため別プロセスで呼ぶ
