@@ -10,23 +10,45 @@ export const MODEL = {
   top: { instanceId: "claudeAgent", model: "claude-fable-5-2" },
 };
 
-// 終了コードが 0 以外なら step を失敗にする (実行の一覧で失敗として見える)
-export const sh = (cmd: string, env: Record<string, string> = {}) =>
+const spawn = (cmd: string, env: Record<string, string>) =>
+  new Promise<string>((resolve, reject) => {
+    const opts = { maxBuffer: 1 << 24, timeout: 900_000, env: { ...process.env, ...env } };
+    execFile("/bin/bash", ["-lc", cmd], opts, (e, stdout, stderr) => {
+      if (e) reject(new Error(`exit ${e.code ?? e.message}: ${(stderr || stdout).trim().split("\n").at(-1)}`));
+      else resolve(stdout.trim());
+    });
+  });
+
+// workflow の reload は実行中の step を中断してやり直すが、子プロセスは残る。やり直しで 2 つ目を起動すると副作用が二重になり、
+// 中断で止めると途中で終わる (依頼を送って状態を書く前など) ので、止めずに走らせ、やり直しには同じ子の結果を渡す。
+// 置き場は reload をまたいで残る globalThis。終わった子の結果は、やり直しが来るまで KEEP_MS だけ持つ
+const KEEP_MS = 5 * 60_000;
+const ORPHANS = Symbol.for("dotfiles.workflows.orphans");
+const orphans: Map<string, Promise<string>[]> = ((globalThis as any)[ORPHANS] ??= new Map());
+
+const leave = (key: string, child: Promise<string>) => {
+  orphans.set(key, [...(orphans.get(key) ?? []), child]);
+  const forget = () => setTimeout(() => orphans.set(key, (orphans.get(key) ?? []).filter((c) => c !== child)), KEEP_MS).unref();
+  child.then(forget, forget);
+};
+
+// 終了コードが 0 以外なら step を失敗にする (実行の一覧で失敗として見える)。
+// texts は env と同じくコマンドに渡すが、やり直しで同じ子を探すときには見ない。workflow に書いた依頼文のように、
+// reload のきっかけになった編集で変わりうる値を入れる
+export const sh = (cmd: string, env: Record<string, string> = {}, texts: Record<string, string> = {}) =>
   Effect.tryPromise({
-    try: () =>
-      new Promise<string>((resolve, reject) => {
-        const opts = { maxBuffer: 1 << 24, timeout: 900_000, env: { ...process.env, ...env } };
-        execFile("/bin/bash", ["-lc", cmd], opts, (e, stdout, stderr) => {
-          if (e) reject(new Error(`exit ${e.code ?? e.message}: ${(stderr || stdout).trim().split("\n").at(-1)}`));
-          else resolve(stdout.trim());
-        });
-      }),
+    try: (signal) => {
+      const key = JSON.stringify([cmd, env]);
+      const child = orphans.get(key)?.shift() ?? spawn(cmd, { ...env, ...texts });
+      signal.addEventListener("abort", () => leave(key, child), { once: true });
+      return child;
+    },
     catch: (e) => (e instanceof Error ? e : new Error(String(e))),
   });
 
 // コマンドを 1 回だけ実行する step (失敗しても自動では繰り返さない)
-export const cli = (name: string, cmd: string, env: Record<string, string> = {}) =>
-  T3.step(name, { returns: Schema.String, retry: { times: 0 } }, sh(cmd, env));
+export const cli = (name: string, cmd: string, env: Record<string, string> = {}, texts: Record<string, string> = {}) =>
+  T3.step(name, { returns: Schema.String, retry: { times: 0 } }, sh(cmd, env, texts));
 
 // 定期実行を動かす時間帯: 平日の from 時〜23 時台
 export const workHours = (from = 9) => { const d = new Date(); return d.getDay() >= 1 && d.getDay() <= 5 && d.getHours() >= from && d.getHours() <= 23; };

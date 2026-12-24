@@ -103,7 +103,7 @@ export const collect = T3.workflow(
     // 時間帯の外では、起動済みの作業を ready まで進めることだけをする (新しい起動・片付け・ready の PR の直しはしない)
     const all = workHours() || (yield* bankaiOn());
     const out = yield* cli("claude-task collect", 'claude-task collect --json $SCOPE --instructions "$INSTRUCTIONS" --stalled-instructions "$STALLED" --away-instructions "$AWAY"',
-      { SCOPE: all ? "" : "--started", INSTRUCTIONS: collectInstructions, STALLED: stalledInstructions, AWAY: awayInstructions });
+      { SCOPE: all ? "" : "--started" }, { INSTRUCTIONS: collectInstructions, STALLED: stalledInstructions, AWAY: awayInstructions });
     const r = Schema.decodeUnknownSync(Report)(JSON.parse(out));
     if (!all && headline(r.text) === "対象なし") return yield* T3.skip("時間帯の外で、止まっている起動済みの作業は無い");
     yield* T3.title(`回収: ${headline(r.text)}`);
