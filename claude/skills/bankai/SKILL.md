@@ -1,7 +1,7 @@
 ---
 name: bankai
 description: 卍解する。積んである作業を、空いた枠に自動で起動し続ける状態にする (`claude-task bankai on`)。`限定解除` は同時に進める量を増やし、人の確認待ちで止まらずに回す。`終了` で止める。枠に数えるのは、起動してから PR が ready になるまでの作業。「卍解して」「自動で回して」「解放して」「止まらず回して」「通常に戻して」「枠はどうなってる？」などで使う。`確認` は起動せず枠と候補を見るだけ。番号を指定した起動と、積む操作は /hadou。一覧は `claude-task ls` か GUI。
-argument-hint: "[限定解除 | 終了 | 確認] [枠の数] [repo ...]"
+argument-hint: "[限定解除 | 終了 | 確認] [<n>h] [枠の数] [repo ...]"
 allowed-tools: Bash(claude-task *)
 model: sonnet
 ---
@@ -24,14 +24,15 @@ model: sonnet
 | `限定解除` (「もっと増やして」など) | `claude-task bankai on --limit` → 以降は同じ |
 | `終了` (「止めて」「通常に戻して」など。`限定解除 終了` も同じ) | `claude-task bankai off` |
 | `確認` (「見るだけ」「dry」など、起動しない旨の指示) | `claude-task bankai` → `claude-task dispatch` |
-| 数字・repo・期限 | `on` に `--slots <n>`・`--dirs <repo>,...`・`--until YYYY-MM-DDTHH:MM` を足す |
+| `<n>h` (今から n 時間。「11時間」も同じ) | `on` に `<n>h` を足す (例: `claude-task bankai on --limit 11h`)。時刻で言われたら `--until YYYY-MM-DDTHH:MM` |
+| 単位の無い数字・repo | `on` に `--slots <n>`・`--dirs <repo>,...` を足す |
 
 ## 卍解中の動き
 
 - 担当 session は自走する (`/hadou` で起動したものも同じ)。保守的な案を選んで PR が ready になるまで完走し、判断は PR 本文に残す。元に戻せない操作と権限不足だけを人に残す。この skill も確認を挟まない
 - 卍解と限定解除の違いは、枠の数と、人に残した作業 (確認待ち) が枠を持つかどうかだけ。卍解は枠を持つので、答えなければ枠が埋まって止まる。夜間・休日もそれだけで止まり、時間帯では止めない
 - 確認待ちの通知は、卍解ではその都度、限定解除では通常に戻ったときにまとめて届く
-- どちらも期限付き (既定 24 時間)。起動・見張り・調整は T3 Code の workflow がするので、この session は閉じてよい
+- どちらも期限付き (既定 24h)。起動・見張り・調整は T3 Code の workflow がするので、この session は閉じてよい
 - 対象の repo を言われたら `--dirs` で絞る。枠・候補・補充のすべてに効く
 - PR にならない・着手条件を満たしていない候補が先頭に来るときは `--skip` で外す (理由を報告に書く)
 - 設計の判断が要る作業は、起動する前に `claude-task set T-<n> model=opus` で上げる。それ以外は種別の既定 (sonnet) のまま

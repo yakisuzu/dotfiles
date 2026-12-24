@@ -18,6 +18,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 ## 進め方
 今の状態は \`claude-task lanes\`、タスクは \`claude-task show T-<n>\` で見ます。項目ごとに、担当 session の記録 (~/.claude/projects/*/<session_id>.jsonl の末尾)・PR・CI を読んで原因を確かめます。
 - 動いていない: 続いている処理 (compile・CI・レビュー) を待っているだけなら何もしない。終わっているか止まっているなら、次にやることを具体的に書いて \`claude-task send T-<n> -- <文面>\` で頼む
+- 人の答えを待って終わっている (担当 session の最後の発言が人への確認で、答えがまだ無い。PR の中で決められるものは除く): 続きは頼まず、\`claude-task log T-<n> "回収: 人に残した: <聞いていること>"\` で残す。限定解除中はこれで枠から外れる。人には回収が知らせるので、notify はしない
 - API エラー: 利用上限なら、解除時刻を過ぎていれば続きを頼む。まだなら何もしない
 - session が終了: T3 の PR の見張りが残っている thread は、CI などが動けば自分で起きるので、ここには出ない。出るのは待ちが残っていないもの (session の中で待っていた background の処理は、終了と一緒に失われる)。待っていたものの結果を調べ、\`claude-task send\` で伝えて続きを頼む (thread が続きを起こす)。send が「届け先がない」と返したときだけ \`claude-task launch T-<n>\`
 - thread がエラーで止まった・動いていない: 枠の外の thread で、タスクが無いこともある。\`t3 thread show --messages 5 <thread id>\` で見て、続きがあるなら \`t3 thread send <thread id> -\` (文面は stdin) で頼む。人が指示を出しながら進めている thread には、止まる前に頼まれていたことの続きだけを頼む
@@ -36,7 +37,7 @@ ${t.handle.map((x) => `- ${x}`).join("\n")}
 
 export const lanes = T3.workflow(
   "積-見張り",
-  { version: 10, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
+  { version: 11, payload: T3.Tick, triggers: [T3.every("5 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     // 点検そのものが動かないと自己修正も始まらないので、ここだけは claude-task を使わずに人へ知らせる
     const raw = yield* cli("claude-task lanes", `claude-task lanes --take || { osascript -e 'display notification "claude-task lanes が失敗しました。点検と自己修正が止まっています" with title "見張りが動かない"' >/dev/null 2>&1; exit 1; }`);

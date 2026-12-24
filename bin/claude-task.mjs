@@ -117,7 +117,7 @@
 //                                    並びは優先度 (1 → 4)、他のタスクの前提になっている数が多い順、番号の小さい順
 //                                    --repairs は自己修正 (repair で積んだもの) だけを起動する。卍解中でないときに見張りが使う。
 //                                    --launch で候補が枠の空きに足りなければ、入口 (intake) から足りない数だけ積んで起動する (補充)。入口も空なら「尽きた」と理由を出す
-//   claude-task bankai [on [--limit] [--dirs D1,D2] [--skip T-1,T-2] [--slots N] [--until YYYY-MM-DDTHH:MM] | off]
+//   claude-task bankai [on [<n>h] [--limit] [--dirs D1,D2] [--skip T-1,T-2] [--slots N] [--until YYYY-MM-DDTHH:MM] | off]
 //                                    卍解。有効な間、定期実行が空いた枠に次の作業を起動し続ける。人の確認待ちの作業も枠に数えるので、答えが無ければ枠が埋まって止まる。--limit は限定解除 (枠を増やし、確認待ちを枠から外して止まらずに回す)。
 //                                    確認待ち = 聞き返し中 / 「回収: 人に残した」で止まっている / repo ごとの点検が人の確認に回したもの (session が動いている間は枠に数える)。
 //                                    担当 thread の続きが 30 分以上先に予約されている作業 (夜間の実走など) も、時刻が近づくまで枠に数えない。
@@ -125,7 +125,7 @@
 //                                    作業を自動で起動するのは有効な間だけ (それ以外は、人が /hadou で指した件だけ)。回収も夜間・休日に全部動く。限定解除なら、
 //                                    要確認の通知は止める (通常に戻った最初の回収でまとめて知らせる)。
 //                                    --dirs は枠・候補・補充をタスクの dir の部分一致で絞る。--skip は候補から外すタスク。--slots は枠の数 (既定 3。--limit なら 5)。
-//                                    --until の既定は 24 時間後。過ぎれば自動で通常に戻る。引数なしで現在の状態を表示
+//                                    期限は <n>h (今から n 時間。例: 11h) か --until で指定する。既定は 24h。過ぎれば自動で通常に戻る。引数なしで現在の状態を表示
 //   claude-task lanes [--take | --ack]
 //                                    レーン (枠の中の作業) の点検。引数なしは今の状態と、手が要るものを出す: 動いていない (20 分以上。CI 待ちは 60 分以上)・session 終了・
 //                                    利用上限などの API エラー・枠が空いたまま・定期実行 (T3 の workflow) の失敗。作業が尽きたときは人に 1 回通知する。人の答え待ちは含めない。
@@ -1945,6 +1945,11 @@ function cmdBankai(args) {
   const m = { limit: false, dirs: [], skip: [], slots: null, until: epochNow() + 86400 };
   for (let i = 1; i < args.length; i += 2) {
     if (args[i] === '--limit') { m.limit = true; i--; continue; }
+    const h = args[i].match(/^(\d{1,3})h$/);
+    if (h) {
+      if (!Number(h[1])) die('bankai: 時間は 1h 以上');
+      m.until = epochNow() + Number(h[1]) * 3600; i--; continue;
+    }
     const k = args[i], v = args[i + 1] ?? '';
     if (!['--dirs', '--skip', '--slots', '--until'].includes(k)) die(`bankai: 不明な引数 ${k}`);
     if (v === '') die(`bankai: ${k} の値が必要です`);
