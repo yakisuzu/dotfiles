@@ -8,8 +8,8 @@
 //   plan            集めて分類し、{changed, judge, text} を出す
 //   todo            判断が要る PR の材料を出す
 //   verdict <file>  判断 (JSON 配列) を検査して保存する
-//   build           ページの db に書く文書 board.json を作り、{file, version, text} を出す
-//   synced <ver>    db に書けたことを記録し、今回新しく知らせる内容 {msg, text} を出す
+//   build           ページの db に書く文書を作り、{files: [{path, file, version}], text} を出す
+//   synced <path>=<version>...  db に書けたことを記録し、今回新しく知らせる内容 {msg, text} を出す
 //   propose <file>  「見て判断」から見つけたルール案 (JSON 配列) を検査して保存する。前の案は置き換える
 //   ok <メモ> <id>...    人がその PR だけを了承したことを記録し、マージ候補に移す (ルールにはしない)
 //   rejudge <id>...      判断を捨てて、次の更新で判断し直す (ルールを変えたときに使う)
@@ -28,7 +28,7 @@ import os from 'node:os';
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || `${os.homedir()}/.claude`;
 const DIR = process.env.CLAUDE_PR_BOARD_DIR || `${process.env.XDG_STATE_HOME || `${os.homedir()}/.local/state`}/claude-pr-board`;
 const F = { state: `${DIR}/state.json`, facts: `${DIR}/facts.json`, board: `${DIR}/board.json` };
-const RELEASED_DAYS = 30;
+const RELEASED_DAYS = 30, PART_BYTES = 150000;
 const die = m => { process.stderr.write(`claude-pr-board: ${m}\n`); process.exit(1); };
 const read = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
 const write = (p, v) => { fs.writeFileSync(`${p}.tmp`, JSON.stringify(v, null, 1)); fs.renameSync(`${p}.tmp`, p); };
@@ -44,7 +44,7 @@ const FIELDS = `number title url body createdAt headRefOid headRefName baseRefNa
  repository{name nameWithOwner defaultBranchRef{name}} files(first:60){nodes{path}} labels(first:20){nodes{name}}
  timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt}}}
  reviewThreads(first:100){nodes{isResolved}}
- closingIssuesReferences(first:10){nodes{blockedBy(first:10){nodes{${REF}}}}}
+ closingIssuesReferences(first:10){nodes{url blockedBy(first:10){nodes{${REF}}}}}
  commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{... on CheckRun{name conclusion} ... on StatusContext{context state}}}}}}}`;
 
 // collect.rules の check を呼ぶ。規則の選び方は回収と同じ (dir の部分一致の最初の 1 件)
@@ -114,6 +114,9 @@ async function collect(st) {
   return rows.map(({ p, thr, c, ci, refs }) => {
     const ref = refOf(p), id = `${p.repository.name}-${p.number}`, t = tasks.find(x => (x.prs ?? []).includes(ref)), rep = c?.report ?? null;
     const why = [], first = [];
+    // 同じ repo で同じ issue を閉じる PR が並んでいれば、両方をマージしないよう人が 1 本を選ぶ
+    const closes = p.closingIssuesReferences.nodes.map(i => i.url);
+    const dup = prs.filter(x => x !== p && x.repository.nameWithOwner === p.repository.nameWithOwner && x.closingIssuesReferences.nodes.some(i => closes.includes(i.url))).map(x => `#${x.number}`);
     if (p.baseRefName !== p.repository.defaultBranchRef?.name) {
       const base = prs.find(x => x.repository.nameWithOwner === p.repository.nameWithOwner && x.headRefName === p.baseRefName);
       first.push(base ? { text: `#${base.number} (土台の branch)`, url: base.url } : { text: `branch ${p.baseRefName} (土台)`, url: '' });
@@ -128,7 +131,7 @@ async function collect(st) {
     why.push(...(c?.gaps ?? []));
     return {
       id, ref, repo: p.repository.name, number: p.number, title: p.title, url: p.url, since: p.timelineItems.nodes[0]?.createdAt ?? p.createdAt, lines: p.additions + p.deletions,
-      review_required: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(p.reviewDecision), approved: p.reviewDecision === 'APPROVED', why, first,
+      review_required: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(p.reviewDecision), approved: p.reviewDecision === 'APPROVED', why, first, dup,
       report_url: rep?.url ?? '', counts: rep?.counts ?? {}, task: t ? { id: t.id, link: t.t3_link || '' } : null,
       open_checks: checksOf(rep), judge_key: (c?.gaps ?? []).length ? '' : hash(`${p.headRefOid} ${rep?.key ?? ''}`),
       _: { files: p.files.nodes.map(x => x.path), notes: rep?.notes ?? [], body: rep ? '' : p.body.slice(0, 1500), refs: [...refs].filter(([r]) => openPr(r)).map(([r, line]) => ({ ref: r, title: S.get(r).title, line })) },
@@ -144,6 +147,7 @@ const GENRES = {
   unused: ['まだ使われない追加', 'フラグで閉じている、または呼ぶ画面や利用者がまだいない。マージしても今の動きと結果は変わらない'],
   apierr: ['API のエラー応答を正しくする変更', '不正な入力や競合で 500 になっていたものを適切な 4xx にするなど、失敗したときの status とエラーの中身だけを直す。500 系を原因ごとに分けるものも含める。成功していたリクエストの結果は変わらず、内部のエラーメッセージ (例外の文言・SQL・外部 API の応答) をそのまま返さない'],
   read: ['読み取りだけの処理の取得方法の変更', '書き込みの無い処理で、取得の回数・順番・並列・分け方だけを変え、成功時の出力 (中身・並び) と権限が同じ。取得が失敗したときの結果とエラーは変わってもよいが、内部のエラーメッセージをそのまま応答や画面に出すものは含めない'],
+  preread: ['書き込み前の読み取りの削減', '書き込みを伴う処理で、対象を選ぶための読み取りの回数や範囲だけを減らし、書き込む対象・値・順番と権限が同じ。読み取りに失敗したとき、処理が止まる範囲は変わってもよい'],
   ops: ['ログ・監視だけの変更', 'ログ・通知・監視の出し方だけ。処理の結果は変わらない'],
 };
 // どのジャンルに当てはまっても、マージ候補にしないもの
@@ -159,7 +163,7 @@ function classify(p, v) {
   if (!v) return 'judging';
   if (p.review_required) return 'review';
   if (v.checks.some(c => c.when === 'before')) return 'before';
-  return v.merge === 'auto' ? 'auto' : 'look';
+  return v.merge === 'auto' && !p.dup?.length ? 'auto' : 'look';
 }
 // ジャンルの無い候補は、判断し直すまで使わない
 const verdictOf = (st, p) => { const v = st.verdicts[p.id]; return p.judge_key && v?.key === p.judge_key && (v.merge !== 'auto' || genreName(v)) ? v : null; };
@@ -168,8 +172,10 @@ const lookIds = (st, prs) => new Set(prs.filter(p => classify(p, verdictOf(st, p
 function docOf(st, prs) {
   return {
     items: prs.map(p => {
-      const { _, judge_key, open_checks, ...x } = p, v = verdictOf(st, p);
-      return { ...x, cat: classify(p, v), merge: v?.merge ?? '', reason: v?.reason ?? '', condition: genreName(v), checks: v?.checks ?? open_checks.map(c => ({ id: c.id, text: c.text.slice(0, 160), when: '', who: '', risk: '' })) };
+      // ページで使わない項目は書かない (db の 1 文書の上限に近づくため)
+      const { _, judge_key, open_checks, ref, counts, review_required, dup = [], task, ...x } = p, v = verdictOf(st, p);
+      const other = dup.filter(n => !v?.reason.includes(n)), reason = `${other.length ? `${other.join('・')} と同じ issue の PR。1 本を選び、他方を閉じる。` : ''}${v?.reason ?? ''}`;
+      return { ...x, task: task && { id: task.id }, cat: classify(p, v), merge: dup.length ? 'look' : v?.merge ?? '', reason, condition: genreName(v), checks: v?.checks ?? open_checks.map(c => ({ id: c.id, text: c.text.slice(0, 160), when: '', who: '', risk: '' })) };
     }),
     genres: [...Object.values(GENRES), OK].map(([name, note]) => ({ name, note })),
     proposals: st.proposals.map(x => ({ ...x, prs: x.prs.filter(id => lookIds(st, prs).has(id)) })).filter(x => x.prs.length >= 2),
@@ -181,7 +187,7 @@ const tally = d => Object.keys(NAME).map(k => [NAME[k], d.items.filter(i => i.ca
 
 const [cmd, arg, ...rest] = process.argv.slice(2);
 fs.mkdirSync(DIR, { recursive: true });
-const st = { verdicts: {}, released: [], notified: {}, ok: {}, proposals: [], version: 0, hash: '', ...read(F.state, {}) };
+const st = { verdicts: {}, released: [], notified: {}, ok: {}, proposals: [], versions: {}, hash: '', ...read(F.state, {}) };
 const facts = () => read(F.facts, null) ?? die('先に plan を実行してください');
 const run = {
   async plan() {
@@ -262,22 +268,31 @@ const run = {
     return '保存しました';
   },
   build() {
-    const f = facts(), d = docOf(st, f.prs);
+    const f = facts(), d = docOf(st, f.prs), { items, ...head } = d, parts = [[]];
     write(F.board, { ...d, updated_at: f.at });
-    return { file: F.board, version: st.version || null, text: tally(d) };
+    // db の 1 文書は 256 KiB まで。PR の一覧は分けて書き、ページが parts の数だけつなぐ
+    let size = 0;
+    for (const i of items) {
+      const n = Buffer.byteLength(JSON.stringify(i)) + 1;
+      if (size + n > PART_BYTES) { parts.push([]); size = 0; }
+      parts.at(-1).push(i); size += n;
+    }
+    const docs = [['prs/board', { ...head, updated_at: f.at, parts: parts.length }], ...parts.map((items, k) => [`prs/items-${k + 1}`, { items }])];
+    return { files: docs.map(([p, v]) => { const file = `${DIR}/${p.replace('/', '-')}.json`; write(file, v); return { path: p, file, version: st.versions[p] ?? null }; }), text: tally(d) };
   },
   synced() {
-    if (!/^\d+$/.test(arg ?? '')) die('synced には db に書いた結果の version を渡します');
+    const vs = [arg, ...rest].map(x => /^(prs\/[\w-]+)=(\d+)$/.exec(x ?? ''));
+    if (vs.some(m => !m)) die('synced には、db に書いた文書ごとに <path>=<version> を渡します');
     const d = read(F.board, null) ?? die('board.json がありません');
     // 知らせるのは、新しく「マージ候補」か「マージ前に確認」になったものだけ (ready になったこと自体は、どこからも知らせない)
     const fresh = d.items.filter(i => ['auto', 'before'].includes(i.cat) && st.notified[i.id] !== i.cat);
     // CI 待ちなどで一度外れただけなら、戻っても知らせ直さない
     for (const i of d.items) if (['auto', 'before'].includes(i.cat)) st.notified[i.id] = i.cat; else if (['look', 'review'].includes(i.cat)) delete st.notified[i.id];
-    write(F.state, { ...st, version: Number(arg), hash: hashOf(d) });
+    write(F.state, { ...st, versions: { ...st.versions, ...Object.fromEntries(vs.map(m => [m[1], Number(m[2])])) }, hash: hashOf(d) });
     const label = i => (i.cat === 'auto' ? `${NAME.auto}：${i.condition}` : NAME[i.cat]);
     const msg = [...new Set(fresh.map(label))].sort((a, b) => a.startsWith(NAME.before) - b.startsWith(NAME.before)).map(k => [k, fresh.filter(i => label(i) === k)])
       .map(([k, g]) => `${k} +${g.length}: ${g.slice(0, 3).map(i => `${i.repo}#${i.number}`).join(', ')}${g.length > 3 ? ' ほか' : ''}`).join(' / ');
     return { msg, text: tally(d) };
   },
-}[cmd] ?? die('使い方: plan | todo | verdict <file> | build | synced <version> | propose <file> | ok <メモ> <id>... | rejudge <id>...');
+}[cmd] ?? die('使い方: plan | todo | verdict <file> | build | synced <path>=<version>... | propose <file> | ok <メモ> <id>... | rejudge <id>...');
 try { const r = await run(); console.log(typeof r === 'string' ? r : JSON.stringify(r)); } catch (e) { die(e.message); }
