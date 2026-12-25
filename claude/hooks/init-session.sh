@@ -58,6 +58,15 @@ find "$ACTIVE_DIR" -type f -mtime +7 -delete 2>/dev/null || true
 # compact: セッション継続中のため対象外 / fork: 並行セッションの worktree を消すリスクがあるため対象外
 # git 管理外の cwd: 掃除対象が無い (git/grep が失敗し pipefail で hook ごと落ちるのを防ぐ)
 if [ "$TRIGGER" != "compact" ] && [ "$TRIGGER" != "fork" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+  # remote にも main / master にも無い commit を持つ branch は消さない (ここで消すと、取り込み待ちの作業が reflog にも残らず失われる)。
+  # squash merge 済みで残ったものは delete_git_merged_branch.sh が PR と突き合わせて消す
+  has_unsaved_commits() {
+    local n
+    # shellcheck disable=SC2046 # ref を 1 つずつの引数に分ける
+    n=$(git rev-list --count "refs/heads/$1" --not --remotes $(git for-each-ref --format='%(refname)' refs/heads/main refs/heads/master) 2>/dev/null) || return 0
+    [ "$n" != 0 ]
+  }
+
   # 1. 参照切れ(ディレクトリ消失)の worktree エントリを掃除
   git worktree prune 2>/dev/null || true
 
@@ -66,7 +75,7 @@ if [ "$TRIGGER" != "compact" ] && [ "$TRIGGER" != "fork" ] && git rev-parse --gi
   # detached HEAD のみだと branch 行が無く grep が no-match で落ちるため || true
   ACTIVE_WTS=$(git worktree list --porcelain 2>/dev/null | grep '^branch ' | sed 's|^branch refs/heads/||' || true)
   for branch in $(git branch --list 'worktree-*' --format='%(refname:short)' 2>/dev/null); do
-    if ! echo "$ACTIVE_WTS" | grep -qx "$branch"; then
+    if ! echo "$ACTIVE_WTS" | grep -qx "$branch" && ! has_unsaved_commits "$branch"; then
       STALE_BRANCHES+=("$branch")
     fi
   done
@@ -90,6 +99,7 @@ if [ "$TRIGGER" != "compact" ] && [ "$TRIGGER" != "fork" ] && git rev-parse --gi
   done
   CLEANED_WTS=()
   DIRTY_WTS=()
+  UNSAVED_WTS=()
   while IFS= read -r line; do
     wt_path=$(echo "$line" | awk '{print $1}')
     wt_branch=$(echo "$line" | sed 's/.*\[//;s/\]//')
@@ -98,6 +108,10 @@ if [ "$TRIGGER" != "compact" ] && [ "$TRIGGER" != "fork" ] && git rev-parse --gi
       continue
     fi
     if [ -z "$(git -C "$wt_path" status --porcelain 2>/dev/null)" ]; then
+      if has_unsaved_commits "$wt_branch"; then
+        UNSAVED_WTS+=("$wt_branch")
+        continue
+      fi
       git worktree remove "$wt_path" 2>/dev/null || true
       git branch -D "$wt_branch" 2>/dev/null || true
       CLEANED_WTS+=("$wt_branch")
@@ -107,6 +121,9 @@ if [ "$TRIGGER" != "compact" ] && [ "$TRIGGER" != "fork" ] && git rev-parse --gi
   done < <(git worktree list 2>/dev/null | tail -n +2)
   if [ ${#CLEANED_WTS[@]} -gt 0 ]; then
     echo "Auto-removed clean worktrees: ${CLEANED_WTS[*]}"
+  fi
+  if [ ${#UNSAVED_WTS[@]} -gt 0 ]; then
+    echo "Kept worktrees with commits not pushed or merged: ${UNSAVED_WTS[*]}"
   fi
   if [ ${#DIRTY_WTS[@]} -gt 0 ]; then
     echo "⚠ Worktrees with uncommitted changes (manual cleanup needed): ${DIRTY_WTS[*]}"
