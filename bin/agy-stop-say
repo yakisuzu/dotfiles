@@ -11,7 +11,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 
 
 def finish_stop() -> int:
@@ -57,32 +56,16 @@ def resolve_tts_say() -> str | None:
 
 
 def launch_detached(tts_bin: str, text: str) -> None:
-    fd, tmp_name = tempfile.mkstemp(prefix="agy-tts-", suffix=".txt")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        return
-
-    subprocess.Popen(
-        [
-            "sh",
-            "-c",
-            'trap \'rm -f "$1"\' EXIT; "$2" --source agy - < "$1"',
-            "agy-stop-say-bg",
-            tmp_name,
-            tts_bin,
-        ],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        close_fds=True,
+    proc = subprocess.Popen(
+        [tts_bin, "--source", "agy", "-"], stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True,
     )
+    try:
+        with proc.stdin:
+            proc.stdin.write(text.encode("utf-8"))
+    except BrokenPipeError:
+        pass
 
 
 def main() -> int:

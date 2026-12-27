@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrap-layer LLM (codex / claude / agy) + TTS dispatcher.
+"""Wrap-layer LLM (codex / claude / agy / Gemini API) + TTS dispatcher.
 
 全てのLLM応答を直接TTSに渡さず、共通ルールと任意のキャラシートに従って短く要約・口調変換しつつ
 応答の注意・アクションレベル (info / confirm / important / error 等) を判定し、
@@ -16,31 +16,34 @@ Usage:
   printf '%s' "$msg" | tts-say --source claude --dry-run -
 
 Environment variables:
+  TTS_NOTIFY_COMMAND   通知を委譲する実行ファイルの絶対パス
   TTS_ENGINE           aivis | voicevox | say (default: say)
   TTS_MODEL            wrap層LLM指定: backend[:model] 形式
-                       例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / none
-                       (空なら codex、backend省略時は codex:<値> 扱い)
+                       例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / gemini-flash-lite-latest / none
+                       (空なら codex、gemini-* は Gemini API、それ以外のモデル名は codex 扱い)
+  GEMINI_API_KEY       Gemini API の認証キー
   TTS_CHARACTER_SHEET  共通ルールに追加するキャラシートのパス (未指定・空なら共通ルールのみ)
   TTS_LOG_FILE         デバッグログの出力先 (未指定時は出力なし)
   AIVIS_STYLE_MAP      label別スタイル候補 (例: "info=A,B;confirm=A,C;important=D;error=E")
 """
 
 import argparse
-from collections.abc import Callable
-from datetime import datetime, timezone
-from functools import partial
 import json
 import os
-from pathlib import Path
 import random
 import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
+from datetime import UTC, datetime
+from functools import partial
+from http.client import HTTPException
+from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.request import Request, urlopen
 
 from tts_audio_queue import WavPlaybackQueue
-
 
 MAX_LOG_SIZE = 1024 * 1024
 WRAP_REASONING_EFFORT = "low"
@@ -90,8 +93,9 @@ def log(msg: str) -> None:
     try:
         if log_path.exists() and log_path.stat().st_size > MAX_LOG_SIZE:
             log_path.rename(f"{log_path}.old")
-        timestamp = datetime.now(timezone.utc).isoformat()
-        with log_path.open("a", encoding="utf-8") as fh:
+        timestamp = datetime.now(UTC).isoformat()
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+        with os.fdopen(os.open(log_path, flags, 0o600), "a", encoding="utf-8") as fh:
             fh.write(f"[{timestamp}] {msg}\n")
     except OSError:
         pass
@@ -117,8 +121,15 @@ def parse_tts_model(spec: str | None) -> tuple[str, str]:
     raw = (spec if spec is not None else get_env_str("TTS_MODEL", "")).strip()
     if not raw:
         return "codex", ""
-    known = set(WRAP_BACKENDS.keys()) | {"none"}
+    known = set(WRAP_BACKENDS.keys()) | {"none", "gemini"}
     lowered = raw.lower()
+    if lowered in {"codex:astra", "codex/astra"}:
+        return "codex", "astra"
+    pinned = re.fullmatch(r"codex[:/]astra(\d+(?:\.\d+)*)", lowered)
+    if pinned:
+        return "codex", f"gpt-{pinned[1]}-astra"
+    if lowered.startswith("gemini-"):
+        return "gemini", raw
     if lowered in known:
         return lowered, ""
     for sep in (":", "/"):
@@ -160,7 +171,7 @@ def parse_style_map(raw: str) -> dict[str, list[str]]:
 
 
 def get_available_labels(style_map: dict[str, list[str]]) -> list[str]:
-    labels = [k for k in style_map.keys() if k != "default"]
+    labels = [k for k in style_map if k != "default"]
     return labels if labels else list(DEFAULT_LABELS)
 
 
@@ -316,7 +327,7 @@ def extract_report(
                 pass
 
     if not isinstance(payload, dict):
-        raise RuntimeError("wrap LLM JSON payload is not an object")
+        raise TypeError("wrap LLM JSON payload is not an object")
 
     label = str(payload.get("label", "")).strip().lower()
     text = str(payload.get("text", "")).strip()
@@ -365,13 +376,13 @@ def run_wrap_codex(
         cmd.extend(["-m", model])
     cmd.append("-")
 
-    log(f"Running wrap LLM (codex): {' '.join(cmd)}")
+    log("wrap started")
     result = subprocess.run(
         cmd,
+        check=False,
         input=prompt,
         text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         env=child_env,
         timeout=WRAP_TIMEOUT,
         cwd=tmp_path,
@@ -405,13 +416,13 @@ def run_wrap_claude(
     if model:
         cmd.extend(["--model", model])
 
-    log(f"Running wrap LLM (claude): {' '.join(cmd[:-2])} ...")
+    log("wrap started")
     result = subprocess.run(
         cmd,
+        check=False,
         input=prompt,
         text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         env=child_env,
         timeout=WRAP_TIMEOUT,
         cwd=tmp_path,
@@ -444,13 +455,13 @@ def run_wrap_agy(
     if model:
         cmd.extend(["--model", model])
 
-    log(f"Running wrap LLM (agy): {' '.join(cmd)}")
+    log("wrap started")
     result = subprocess.run(
         cmd,
+        check=False,
         input=prompt,
         text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         env=child_env,
         timeout=WRAP_TIMEOUT,
         cwd=tmp_path,
@@ -459,6 +470,30 @@ def run_wrap_agy(
         err_tail = (result.stderr or result.stdout or "").strip()[-500:]
         raise RuntimeError(f"agy -p failed (code={result.returncode}): {err_tail}")
     return result.stdout
+
+
+def run_wrap_gemini(model: str, prompt: str, schema: dict) -> str:
+    key = get_env_str("GEMINI_API_KEY", "")
+    if not key:
+        raise WrapBackendUnavailable("GEMINI_API_KEY が未設定です")
+    model = model or "gemini-flash-lite-latest"
+    if not re.fullmatch(r"gemini-[a-zA-Z0-9._-]+", model):
+        raise ValueError("Gemini のモデル名が不正です")
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseJsonSchema": schema,
+        },
+    }
+    request = Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "x-goog-api-key": key},
+    )
+    with urlopen(request, timeout=WRAP_TIMEOUT) as response:
+        parts = json.load(response)["candidates"][0]["content"]["parts"]
+    return "".join(part.get("text", "") for part in parts if not part.get("thought"))
 
 
 WRAP_BACKENDS = {
@@ -478,9 +513,18 @@ def run_wrap_llm(
     if backend == "none":
         raise WrapBackendUnavailable("TTS_MODEL=none")
 
+    schema = build_output_schema(labels, get_all_styles(style_map, labels))
+    if backend == "gemini":
+        return extract_report(run_wrap_gemini(model, prompt, schema), labels, style_map)
+
+    if backend == "codex" and model == "astra":
+        model = subprocess.check_output(
+            [str(Path(__file__).resolve().with_name("codex-latest-astra"))],
+            text=True, timeout=13, stdin=subprocess.DEVNULL,
+        ).strip()
     runner = WRAP_BACKENDS.get(backend)
     if runner is None:
-        supported = ", ".join([*WRAP_BACKENDS.keys(), "none"])
+        supported = ", ".join([*WRAP_BACKENDS.keys(), "gemini", "none"])
         raise RuntimeError(f"未対応のバックエンドです: {backend} ({supported} を指定してください)")
 
     bin_path = shutil.which(backend)
@@ -493,12 +537,11 @@ def run_wrap_llm(
     child_env["CLAUDE_SAY_ENABLED"] = "false"
     child_env["AGY_SAY_ENABLED"] = "false"
 
-    all_styles = get_all_styles(style_map, labels)
     with TemporaryDirectory(prefix="tts-wrap-") as tmpdir:
         tmp_path = Path(tmpdir)
         schema_path = tmp_path / "schema.json"
         schema_path.write_text(
-            json.dumps(build_output_schema(labels, all_styles), ensure_ascii=False),
+            json.dumps(schema, ensure_ascii=False),
             encoding="utf-8",
         )
         raw_output = runner(bin_path, model, prompt, schema_path, child_env, tmp_path)
@@ -540,17 +583,17 @@ def run_tts(
             cmd.extend(["--style", aivis_style])
         cmd.extend([*output_args, "-"])
         log(f"Executing aivis (style={aivis_style or 'default'}, {len(text)} chars)")
-        result = subprocess.run(cmd, input=text, text=True, env=env)
+        result = subprocess.run(cmd, check=False, input=text, text=True, env=env)
         return result.returncode
     if engine == "voicevox":
         cmd = [resolve_local_bin("voicevox"), *output_args, text]
         log(f"Executing voicevox ({len(text)} chars)")
-        result = subprocess.run(cmd, env=env)
+        result = subprocess.run(cmd, check=False, env=env)
         return result.returncode
     if engine == "say":
         cmd = [resolve_local_bin("say"), text]
         log(f"Executing say ({len(text)} chars)")
-        result = subprocess.run(cmd)
+        result = subprocess.run(cmd, check=False)
         return result.returncode
     raise RuntimeError(f"未対応の TTS_ENGINE です: {engine} (aivis / voicevox / say を指定してください)")
 
@@ -583,7 +626,7 @@ def main() -> int:
     parser.add_argument("--engine", choices=["aivis", "voicevox", "say"], help="使用するTTSエンジン")
     parser.add_argument(
         "--model",
-        help="wrap層LLM指定: backend[:model] 形式 (例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / none)",
+        help="wrap層LLM指定: backend[:model] 形式 (例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / gemini-flash-lite-latest / none)",
     )
     parser.add_argument("--character", help="共通ルールに追加するキャラシートのパス (環境変数より優先)")
     parser.add_argument("--literal", action="store_true", help="変換せず入力テキストをそのまま読み上げます")
@@ -598,6 +641,31 @@ def main() -> int:
     if not raw_text.strip():
         log("Empty input, skipping")
         return 0
+
+    command = os.environ.get("TTS_NOTIFY_COMMAND")
+    override = Path.home() / ".config/tts/notify"
+    if command is None and os.path.lexists(override):
+        command = str(override)
+    provider = os.environ.get("TTS_PROVIDER_ONLY", "")
+    internal = args.dry_run and (provider in ("notify", "chat") or (args.source == "tts-preview" and args.literal))
+    if command is not None and not internal:
+        if not os.path.isabs(command) or args.engine or args.character:
+            print("通知の委譲先とオプションを確認してください", file=sys.stderr)
+            return 1
+        cmd = [command, "hook", "literal" if args.literal else "notify"]
+        if args.dry_run:
+            cmd.append("--dry-run")
+        try:
+            return subprocess.run(
+                cmd, input=raw_text, text=True, timeout=95, check=False,
+                env={**os.environ, "TTS_WRAP_ACTIVE": "1", "TTS_LOG_FILE": "",
+                     "TTS_MODEL": args.model if args.model is not None else os.getenv("TTS_MODEL", ""),
+                     "TTS_ORIGIN": args.source or "cli"},
+                stdout=None if args.dry_run else subprocess.DEVNULL,
+            ).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            print("通知の委譲に失敗しました", file=sys.stderr)
+            return 1
 
     style_map = parse_style_map(get_env_str("AIVIS_STYLE_MAP", ""))
     labels = get_available_labels(style_map)
@@ -615,22 +683,36 @@ def main() -> int:
             speech_rules = load_speech_rules(args.character)
             trimmed_text = truncate_input(raw_text, WRAP_MAX_INPUT)
             prompt = build_wrap_prompt(speech_rules, trimmed_text, args.source, labels, style_map)
+            if provider == "chat":
+                prompt = ("日本語で質問に直接答える。要約せず、読み上げ用の自然な返答をtextに入れる。"
+                          "labelはinfo。\n" + speech_rules + "\n質問：" + trimmed_text)
+            if provider:
+                direction = {
+                    "brief": "80文字以内で簡潔に。",
+                    "gentle": "やさしくやわらかな語尾で。",
+                    "warm": "気心の知れた相手に前置きなしで親しげに。",
+                }.get(os.getenv("TTS_DELIVERY", ""), "")
+                if provider == "notify":
+                    direction += "数値と成否・保留などの状態語を原文の順に残し、次の操作を省かない。"
+                prompt += "\n" + direction
             label, chosen_style, report = run_wrap_llm(backend, model, prompt, labels, style_map)
-        except WrapBackendUnavailable as exc:
+        except WrapBackendUnavailable:
+            if provider:
+                return 1
             mode = "static"
-            log(f"Wrap backend unavailable ({exc}); using static label fallback")
+            log("backend unavailable")
             label, report = get_static_fallback_report(raw_text, labels)
             chosen_style = choose_aivis_style(label, style_map)
-        except Exception as exc:
+        except (OSError, HTTPException, subprocess.SubprocessError, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
             wrap_failed = True
             mode = "error-fallback"
             label = "error"
-            log(f"ERROR in wrap LLM ({backend}): {exc}")
-            print(f"tts-say wrap LLM error ({backend}): {exc}", file=sys.stderr)
+            log("wrap failed")
+            print("tts-say wrap LLM error", file=sys.stderr)
             report = FALLBACK_MESSAGE
             chosen_style = choose_aivis_style(label, style_map)
 
-    log(f"Wrapped report (mode={mode}, label={label}, style={chosen_style}): {report}")
+    log("report ready")
     if args.dry_run:
         print(f"[mode={mode} label={label} style={chosen_style or 'default'}]", file=sys.stderr)
         print(report)
@@ -640,9 +722,9 @@ def main() -> int:
     try:
         tts_code = speak(engine, report, aivis_style=chosen_style)
         return 1 if wrap_failed else tts_code
-    except Exception as exc:
-        log(f"ERROR in TTS ({engine}): {exc}")
-        print(f"tts-say TTS error: {exc}", file=sys.stderr)
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+        log("speech failed")
+        print("tts-say TTS error", file=sys.stderr)
         return 1
 
 

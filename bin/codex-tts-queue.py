@@ -1,12 +1,13 @@
 """Queue Codex speech notifications across processes using a single worker."""
 
-from contextlib import closing
 import fcntl
 import json
-from pathlib import Path
+import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
+from pathlib import Path
 
 
 def enqueue(directory: Path, command: list[str], message: str) -> None:
@@ -57,7 +58,7 @@ def drain(directory: Path, lock_fd: int) -> None:
             try:
                 subprocess.run(
                     json.loads(command), input=message.encode("utf-8"),
-                    pass_fds=(lock_fd,),
+                    pass_fds=(lock_fd,), check=False,
                 )
             except OSError:
                 # A command that cannot start must not hold up later jobs.
@@ -68,5 +69,14 @@ if __name__ == "__main__":
     queue_dir = Path.home() / "Library" / "Caches" / "codex-tts"
     if sys.argv[1] == "--worker":
         drain(queue_dir, int(sys.argv[2]))
+    elif "TTS_NOTIFY_COMMAND" in os.environ or os.path.lexists(Path.home() / ".config/tts/notify"):
+        subprocess.Popen(
+            sys.argv[1:], stdin=sys.stdin.buffer,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    elif model := os.environ.get("TTS_MODEL", "").strip():
+        command = [sys.argv[1], f"--model={model}", *sys.argv[2:]]
+        enqueue(queue_dir, command, sys.stdin.buffer.read().decode("utf-8"))
     else:
         enqueue(queue_dir, sys.argv[1:], sys.stdin.buffer.read().decode("utf-8"))
