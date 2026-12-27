@@ -54,7 +54,45 @@ def parse_intonation_map(raw: str) -> dict[str, float]:
     return mapping
 
 
+ISOLATED = os.path.lexists(Path.home() / ".config/tts/aivis-isolated")
+DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
+BRIDGE = """
+import http.client, json, socket, sys
+path, body = json.load(sys.stdin)
+conn = http.client.HTTPConnection("localhost")
+conn.sock = socket.socket(socket.AF_UNIX)
+conn.sock.settimeout(120)
+conn.sock.connect("/tmp/voice.sock")
+conn.request("GET" if path == "/speakers" else "POST", path, body.encode() if body else None,
+             {"Content-Type": "application/json"} if body else {})
+res = conn.getresponse()
+if res.status != 200:
+    sys.exit(1)
+sys.stdout.buffer.write(res.read())
+"""
+
+
+def isolated_request(endpoint, query, body):
+    fmt = '{{.Id}} {{.HostConfig.NetworkMode}} {{.HostConfig.LogConfig.Type}} {{index .Config.Labels "local.tts.offline"}}'
+    info = subprocess.check_output(
+        [*DOCKER, "inspect", "-f", fmt, "aivis-offline"], text=True, timeout=5,
+    ).split()
+    if info[1:] != ["none", "none", "uds-v1"]:
+        sys.exit("隔離版の通信・ログ設定を確認してください。")
+    path = "/" + endpoint + ("?" + urlencode(query) if query else "")
+    payload = json.dumps([path, body.decode() if body else None]).encode()
+    result = subprocess.run(
+        [*DOCKER, "exec", "-i", info[0], ".venv/bin/python", "-c", BRIDGE],
+        input=payload, capture_output=True, check=False, timeout=130,
+    )
+    if result.returncode:
+        sys.exit("隔離版の起動状態と音声設定を確認してください。")
+    return result.stdout
+
+
 def request(base: str, endpoint: str, *, query: dict | None = None, body: bytes | None = None) -> bytes:
+    if ISOLATED:
+        return isolated_request(endpoint, query, body)
     url = f"{base}/{endpoint}"
     if query is not None:
         url += "?" + urlencode(query)
@@ -158,6 +196,9 @@ def main() -> int:
     if args.tempo_dynamics is not None and not 0.0 <= args.tempo_dynamics <= 2.0:
         parser.error("tempoDynamicsScale は 0.0〜2.0 を指定してください。")
 
+    if ISOLATED and (args.start or args.stop):
+        action = "start" if args.start else "stop"
+        return subprocess.run([*DOCKER, action, "aivis-offline"], check=False).returncode
     if args.start:
         return handle_start(Path(os.path.expanduser(args.data_dir)))
     if args.stop:
@@ -236,6 +277,8 @@ def main() -> int:
                 wav = Path(directory) / "notification.wav"
                 wav.write_bytes(audio)
                 subprocess.run(["afplay", str(wav)], check=True)
+    except subprocess.TimeoutExpired:
+        sys.exit("音声処理がタイムアウトしました。")
     except HTTPError as error:
         sys.exit(f"AivisSpeech Engine の API エラー (HTTP {error.code})。")
     except (URLError, TimeoutError) as error:
