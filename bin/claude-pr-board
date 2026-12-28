@@ -22,7 +22,7 @@
 //   rules           止める理由の一覧
 //
 // 設定 (~/.claude/local.json): prBoard.search は GitHub の検索条件。prBoard.apiDef は API定義のファイルの正規表現 (無ければ API定義の変更は止めない)。
-// prBoard.signals は repo 固有の合図: [{"rule": "<止める理由のキー>", "repo": "<owner/repo>", "path": "<ファイルの正規表現>", "added": "<足した行の正規表現>" (か "changed": "<増減を数える語の正規表現>"), "name": "<何が疑わしいか>"}]
+// prBoard.signals は repo 固有の合図: [{"rule": "<止める理由のキー>", "repo": "<owner/repo>", "path": "<ファイルの正規表現>", "added": "<足した行の正規表現>" ("changed": 増減を数える語、"body": 本文の行、"hard": true: path だけで確定、"code": true: テストを除く、も書ける), "name": "<何が疑わしいか>"}]
 // 評価報告の読み取りは repo ごとに違うので、回収 (claude-task collect) と同じ collect.rules[].check に任せる:
 //   {"gaps": ["<ready に足りないもの>"], "report": {"key", "url", "counts": {"<名前>": n}, "checks": [{"id","text","detail","plan"}], "notes": ["<判断の材料>"]} | null}
 //   check が無い repo は、PR の事実と差分だけで LLM が判断する
@@ -150,7 +150,7 @@ async function collect(st) {
     return {
       id, ref, repo: p.repository.name, number: p.number, title: p.title, url: p.url, since: p.timelineItems.nodes[0]?.createdAt ?? p.createdAt, lines: p.additions + p.deletions,
       review_required: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(p.reviewDecision), approved: p.reviewDecision === 'APPROVED', why, first,
-      head: p.headRefOid, hard: [...scan.hard, ...(dup.length ? [{ rule: 'dup', why: `${dup.join('・')} と同じ issue の PR。1 本を選び、他方を閉じる` }] : [])], soft: scan.soft,
+      head: p.headRefOid, hard: [...scan.hard, ...(dup.length ? [{ rule: 'dup', why: `${dup.join('・')} と同じ issue の PR。1 本を選び、他方を閉じる` }] : [])], soft: [...scan.soft, ...bodyHits(p.repository.nameWithOwner, p.body)],
       report_url: rep?.url ?? '', counts: rep?.counts ?? {}, task: t ? { id: t.id, link: t.t3_link || '' } : null,
       open_checks: checksOf(rep), judge_key: (c?.gaps ?? []).length ? '' : hash(`${p.headRefOid} ${rep?.key ?? ''}`),
       _: { files: scan.files, goal: goalOf(p), issues: [...refs].filter(([r]) => S.get(r)?.__typename === 'Issue' && S.get(r).state === 'OPEN' && !p.closingIssuesReferences.nodes.some(i => i.url === S.get(r).url)).map(([r, line]) => `${r} ${S.get(r).title}\n  「${line}」`), notes: rep?.notes ?? [], body: rep ? '' : p.body.slice(0, 1500), refs: [...refs].filter(([r]) => openPr(r)).map(([r, line]) => ({ ref: r, title: S.get(r).title, line })) },
@@ -163,6 +163,7 @@ async function collect(st) {
 const STOPS = {
   ddl: { fixed: true, by: '確定', name: 'DB のスキーマ変更', rule: 'DB migration (DDL・索引・トリガー・データの書き換え) を含む' },
   api: { fixed: true, by: '確定', name: 'API定義の変更', rule: 'API定義のファイルを変える' },
+  infra: { fixed: true, by: '合図', name: 'アプリの外の状態との連携', rule: 'アプリのコードの外に状態を持つもの (インフラ、キャッシュ、キュー、ストレージ、連携先の外部サービス、環境ごとの設定、既存データの補正) と、噛み合わせが要る変更。マージだけでは終わらず、反映の順番・インフラの準備・キャッシュの作り直し・データの投入・設定の投入・権限の付与などが外で要るか、外へ送る・外から読む内容や対象が変わるなら止める。設定やフラグで閉じていても止める (有効にするときの作業が残るため)。外とのやり取りがまったく同じで、外の作業も要らないなら止めない' },
   tx: { fixed: true, by: '合図', name: 'トランザクション境界の変更', rule: 'まとめて commit・rollback する範囲を変える。別々だった処理を 1 つにまとめる、1 つを分ける・1 件ごとにする、一部を外へ出す、分離レベルを変える。新しく足した入口が自分のトランザクションを持つだけ、処理の置き場所が変わっても範囲が同じだけなら止めない' },
   dup: { fixed: true, by: '確定', name: '同じ issue の PR が複数', rule: '同じ issue を閉じる PR が並んでいる。1 本を選び、他方を閉じる' },
   lost: { fixed: true, by: '合図', name: '残る課題が失われる', rule: 'この PR が閉じる issue やその親の目的のうち、見送った部分を追う open の issue が無い。目的の一部を見送って merge するのはよいが、issue が閉じて課題ごと消えるなら止める。残りの範囲が書かれた open の issue があれば止めない (親が open なだけで、残りがどこにも書かれていなければ止める)' },
@@ -173,7 +174,7 @@ const STOPS = {
   money: { by: '判断', name: 'お金と保存データ', rule: '請求・入金・契約の金額、発行の有無、保存する値・対象・書き込みの順やロックが変わる。失敗や同時実行のときだけでも、間違った値や漏れ・二重・消失がデータに残るなら含む。表示だけ、確認用の試算だけの差は含まない' },
   compat: { by: '判断', name: '今まで通った使い方が変わる', rule: '成功していた入力や操作が失敗する、公開 API・CSV・URL・通知など外の人や仕組みが頼る形や結果が変わる。不正な入力の 500 を 4xx にするだけなら含まない' },
   spec: { by: '判断', name: '仕様の決めごと', rule: '利用者の使い方が変わる機能や操作で、名前・初期値・対象範囲・上限・一部だけ成功したときの扱いなどを issue が決めておらず、実装した側が選んでいる。PR 本文に人への質問が残っているものも含む' },
-  ops: { by: '判断', name: '自動化・本番の設定・開発の道具', rule: 'CI や自動化が今より多くのことを勝手にする、本番の設定・容量・費用・監視の届き方が変わる、開発者全員の手順が変わる、使っている人がいるか分からないものを消す' },
+  ops: { by: '判断', name: '自動化・監視・開発の道具', rule: 'CI や自動化が今より多くのことを勝手にする、費用・監視の届き方が変わる、開発者全員の手順が変わる、使っている人がいるか分からないものを消す' },
 };
 // 人が付けた「止める」のうち、どの基準かを決めていないもの
 const HUMAN = { fixed: true, by: '人', name: '人が止めた', rule: 'ページで「止めるべき」とした PR。似た理由が重なれば基準にする' };
@@ -191,6 +192,9 @@ const rulesText = () => `# 止める理由 (1 つでも当たれば人が見る)
 const TEST = /(^|\/)(tests?|__tests__|specs?|e2e|scenarios)\/|\.(test|spec)\.[jt]sx?$|(Spec|Test)\.\w+$|_test\.\w+$/;
 const ASSERT = /\b(should|must|assert\w*|expect\w*|verify)\b/;
 const SIGNALS = [
+  { rule: 'infra', hard: true, path: /\.tf(vars)?$|(^|\/)(k8s|kubernetes|helm|charts|terraform|cdk|kustomize)\/|(^|\/)Dockerfile/, name: 'インフラの定義を変えている' },
+  { rule: 'infra', code: true, path: /adapter\/.*(\/kvs\/|webhook)/i, name: 'アプリの外の状態を読み書きするコードを変えている' },
+  { rule: 'infra', body: /リリース手順|backfill|バックフィル|環境変数を|データパッチ|事前に.{0,20}(登録|作成|付与|適用)|(ジョブ|job|バッチ)を.{0,10}(実行|流)/i, name: '本文に、反映の前後の作業が書かれている' },
   { rule: 'tx', changed: /\blocalTx\w*|\bautoCommit\b|@Transactional\b|\$transaction\b|\b(with|in|begin|start)Transaction\w*/g, name: 'トランザクションの張り方が変わっている' },
   { rule: 'test', added: /foreign_?key_?checks?\W{0,6}(=|to|,)?\s*["'(]?(0|off|false)\b/i, name: '外部キー制約のチェックを無効にしている' },
   { rule: 'test', path: TEST, added: /\b(it|test|describe|context)\.(skip|todo|fixme)\b|\bx(it|describe)\(|@(Ignore|Disabled)\b|\bt\.Skip|\)?\s\bignore\s*(\(|in\b)|\bassume\(/, name: 'テストを skip している' },
@@ -198,7 +202,7 @@ const SIGNALS = [
   { rule: 'test', path: TEST, drop: 3, name: '検証の行が減っている' },
   { rule: 'heavy', path: /(controller|route|router|handler|resource)\w*(spec|test|\.test|\.spec)\.\w+$/i, added: /\b(AutoSession|DBSession|DataSource|DriverManager|\w*RepositoryImpl|\w*(Db|DB)(Test|Spec|Migrate)\w*)\b|\b(INSERT INTO|DELETE FROM|TRUNCATE)\b/, name: '入口のテストから DB を使っている' },
 ];
-const signals = () => [...SIGNALS, ...(local.prBoard?.signals ?? []).map(x => ({ ...x, path: x.path && new RegExp(x.path), added: x.added && new RegExp(x.added), changed: x.changed && new RegExp(x.changed, 'g') }))];
+const signals = () => [...SIGNALS, ...(local.prBoard?.signals ?? []).map(x => ({ ...x, path: x.path && new RegExp(x.path), added: x.added && new RegExp(x.added), changed: x.changed && new RegExp(x.changed, 'g'), body: x.body && new RegExp(x.body, 'i') }))];
 const MIGRATION = /(^|\/)migrations?\/.*\.(sql|rb|py|go|ts|js)$/;
 const API_DEF = local.prBoard?.apiDef ? new RegExp(local.prBoard.apiDef) : null;
 function hitsOf(repo, files) {
@@ -208,8 +212,13 @@ function hitsOf(repo, files) {
   if (apiDef.length) hard.push({ rule: 'api', why: names(apiDef) });
   const lines = (f, c) => (f.patch ?? '').split('\n').filter(l => l[0] === c).map(l => l.slice(1));
   for (const x of signals()) {
-    if (x.repo && x.repo !== repo) continue;
-    const at = files.filter(f => f.status !== 'removed' && !/\.mdx?$/.test(f.filename) && (!x.path || x.path.test(f.filename)));
+    if (x.body || (x.repo && x.repo !== repo)) continue;
+    if (x.hard) {
+      const L = files.filter(f => !TEST.test(f.filename) && !/\.mdx?$/.test(f.filename) && x.path.test(f.filename)), same = hard.find(h => h.rule === x.rule);
+      if (L.length && same) same.why += `、${names(L)}`; else if (L.length) hard.push({ rule: x.rule, why: `${x.name}: ${names(L)}` });
+      continue;
+    }
+    const at = files.filter(f => f.status !== 'removed' && !/\.mdx?$/.test(f.filename) && !(x.code && TEST.test(f.filename)) && (!x.path || x.path.test(f.filename)));
     if (x.changed) {
       const hit = files.filter(f => !TEST.test(f.filename) && !/\.mdx?$/.test(f.filename) && (!x.path || x.path.test(f.filename))).flatMap(f => {
         const n = new Map();
@@ -235,6 +244,11 @@ function hitsOf(repo, files) {
   }
   return { hard, soft };
 }
+// 本文は head を変えずに書き直せるので、差分とは別に毎回見る
+const bodyHits = (repo, body) => signals().filter(x => x.body && (!x.repo || x.repo === repo)).flatMap(x => {
+  const l = (body ?? '').replace(/<!--[\s\S]*?-->/g, '').split('\n').filter(s => x.body.test(s));
+  return l.length ? [{ rule: x.rule, name: x.name, where: l.slice(0, 3).map(s => s.trim().slice(0, 120)).join(' / ') }] : [];
+});
 // 差分の取得は head ごとに 1 回。基準の見方を変えたときは取り直す
 async function scanAll(list) {
   const cfg = hash([hitsOf, SIGNALS.map(x => Object.values(x).map(String)), MIGRATION, API_DEF, TEST, ASSERT, JSON.stringify(local.prBoard?.signals ?? [])].map(String).join('\n')), old = read(F.scan, {}), out = {}, todo = [...list];
