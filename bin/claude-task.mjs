@@ -1663,13 +1663,14 @@ function analysisBrief(id) {
     + `人が決めないと閉じられないとき・人の目での確認が要るとき・ログイン切れや権限なしで調べられないときは、分かった所までと、選択肢・推奨を issue か plan に書き、\`claude-task log ${id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して終える (done にも settle にもしない)`;
 }
 // 前提の扱い。前提が merge / production 反映されるまで待たせず、読める実装があれば進めさせる (順序は merge のときに守る)
+const LEFT_BRIEF = '【マージ後に残る作業】マージとふだんのデプロイだけでは終わらない作業 (インフラの準備、DB の移行、キャッシュの作り直し、設定の投入、データの補正、手で流すジョブ、権限の付与など) や、目的のうち見送った部分があるときは、PR 本文の残タスクに書くだけにせず、issue に切り出してから PR を ready にする。同じ対象の作業を追う open の issue があれば、新しく作らずそこに足す。issue には、対象・手順・始められる条件・終わったと分かる条件・終わるまで待つ PR や issue を書く。PR 本文の冒頭に「マージ後に残る作業: <owner>/<repo>#N」と書き、同じ定義や設定を変える open の PR があれば、反映をまとめるか、どちらを先にするかも書く。';
 const DEPENDS_BRIEF = '【前提がある作業】前提の実装が merge 済み (production や qa に未反映でもよい) か、その PR が ready なら、待たずに着手して PR を ready まで進める。依頼文や issue に「production に出てから着手」とあっても同じ。前提の PR の内容を正として実装し、PR 本文に「前提: <owner>/<repo>#N を先に merge」(反映の順序が要るなら「production に出てから merge」) と書く。同じ repo の未 merge の PR が前提なら、その branch から切って stacked にする。待ってよいのは、前提の PR がまだ無い・draft で内容が固まっていないときと、本番の実データや反映後の計測そのものが作業のとき。待って queued に戻すなら start_on= (再開日) を、時期が分からないなら waiting_on= を残す。';
 // ready の後は回収が PR を読むので、session に見張らせない (待ちが残ると、止まっているように見える)
 const READY_BRIEF = '【ready にした後】PR の見張り (T3 の watch_pull_request など) を外し、merge を待たずに終える。その後の CI の失敗・指摘・conflict は回収が見つけて、この session に頼み直す。';
 function workRunnerBrief(id) {
   const t = readTask(id);
   const refs = (t.blocked_by ?? []).filter(b => isFile(taskFile(b))).flatMap(b => words((readTask(b).prs ?? []).map(jqRaw)));
-  return runnerBrief(id) + READY_BRIEF + DEPENDS_BRIEF + (refs.length ? `この作業の前提の PR: ${unique(refs).join(' ')}。` : '') + selfDriveBrief(id);
+  return runnerBrief(id) + READY_BRIEF + LEFT_BRIEF + DEPENDS_BRIEF + (refs.length ? `この作業の前提の PR: ${unique(refs).join(' ')}。` : '') + selfDriveBrief(id);
 }
 function runnerBrief(id) {
   const fallback = '進め方の既定は /work-to-pr (検証 → セルフレビュー → PR 作成 → PR コメント解決 → CI 確認をループで回し、直せるものは直し切って報告する)。';

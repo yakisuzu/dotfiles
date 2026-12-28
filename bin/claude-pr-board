@@ -18,6 +18,7 @@
 //   ok <メモ> <id>...    人がその PR だけを了承したことを記録し、止める理由を外す (基準は変えない)
 //   stop <基準> <メモ> <id>...  人が差し戻した PR を、その基準の実例として記録する (一覧から消えた PR も <repo>-<番号> で渡せる)
 //   scan <id>...    機械で見つかる止める理由と合図だけを出す (閉じた PR でもよい。基準を足したときの試験に使う)
+//   leftover <文面>  マージ後に残る作業を追う issue が無い PR について、担当のタスクに issue への切り出しを頼む
 //   rejudge <id>...      判断を捨てて、次の更新で判断し直す (基準を変えたときに使う)
 //   rules           止める理由の一覧
 //
@@ -36,7 +37,7 @@ import os from 'node:os';
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || `${os.homedir()}/.claude`;
 const DIR = process.env.CLAUDE_PR_BOARD_DIR || `${process.env.XDG_STATE_HOME || `${os.homedir()}/.local/state`}/claude-pr-board`;
 const F = { state: `${DIR}/state.json`, facts: `${DIR}/facts.json`, board: `${DIR}/board.json`, scan: `${DIR}/scan.json` };
-const RELEASED_DAYS = 30, HISTORY_DAYS = 60, PART_BYTES = 150000;
+const ASK_MAX = 3, RELEASED_DAYS = 30, HISTORY_DAYS = 60, PART_BYTES = 150000;
 const die = m => { process.stderr.write(`claude-pr-board: ${m}\n`); process.exit(1); };
 const read = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
 const write = (p, v) => { fs.writeFileSync(`${p}.tmp`, JSON.stringify(v, null, 1)); fs.renameSync(`${p}.tmp`, p); };
@@ -71,6 +72,8 @@ function runCheck(p, thr, failing) {
   });
 }
 
+// 本文に書かれた、残る作業の行き先。書き足されたら判断し直す (head は変わらないので、本文から見る)
+const markOf = body => (body ?? '').split('\n').filter(l => /^\W*(マージ後に残る作業|先に終える作業)\W*[:：]/.test(l)).map(l => ` ${l.trim()}`).join('');
 // check の返す確認に欠けた項目があっても、1 件の PR のために一覧全体を止めない。欠けた分は読める形で埋める
 const checksOf = rep => (rep?.checks ?? []).map((c, i) => ({ ...c, id: String(c.id || `確認${i + 1}`), text: String(c.text || c.detail || '内容を読み取れない確認 (評価報告を見る)'), detail: c.detail ?? '' }));
 const refOf = x => `${x.repository.nameWithOwner}#${x.number}`;
@@ -126,7 +129,7 @@ async function collect(st) {
     const ignored = failing.length > 0 && failing.every(n => c?.ignore_checks?.includes(n));
     return { p, thr, c, ci: ignored ? 'SUCCESS' : roll?.state ?? '', refs: mentions(p, [p.body, ...(c?.report?.notes ?? [])]) };
   }));
-  const S = await states(rows.flatMap(({ p, refs }) => [...refs.keys(), ...(st.verdicts[`${p.repository.name}-${p.number}`]?.after ?? [])]));
+  const S = await states(rows.flatMap(({ p, refs }) => { const v = st.verdicts[`${p.repository.name}-${p.number}`]; return [...refs.keys(), ...(v?.after ?? []), ...(v?.left ?? []).map(x => x.issue).filter(Boolean)]; }));
   const openPr = r => S.get(r)?.__typename === 'PullRequest' && S.get(r).state === 'OPEN';
   st.scans = scans;
   return rows.map(({ p, thr, c, ci, refs }) => {
@@ -142,6 +145,13 @@ async function collect(st) {
     for (const i of p.closingIssuesReferences.nodes.flatMap(x => x.blockedBy.nodes)) if (i.state === 'OPEN') first.push({ text: `${i.repository.nameWithOwner.split('/')[1]}#${i.number}`, url: i.url });
     for (const b of t?.blocking ?? []) first.push({ text: b, url: '' });
     for (const r of st.verdicts[id]?.after ?? []) if (openPr(r)) first.push({ text: r.split('/')[1], url: S.get(r).url });
+    // 同じ定義 (インフラなど) を変える PR。反映の作業が重なるので、まとめるか順番を決める
+    const shares = prs.filter(x => x !== p && x.repository.nameWithOwner === p.repository.nameWithOwner).flatMap(x => {
+      const f = scan.defs.filter(d => scans[`${x.repository.name}-${x.number}`].defs.includes(d));
+      return f.length ? [{ text: `#${x.number}`, url: x.url, title: x.title, file: f.map(d => d.split('/').at(-1)).join('、') }] : [];
+    });
+    // 残る作業の行き先として書かれた issue のうち、もう open でないもの
+    const gone = (st.verdicts[id]?.left ?? []).map(x => x.issue).filter(r => r && !(S.get(r)?.__typename === 'Issue' && S.get(r).state === 'OPEN'));
     if (t?.gate_note) why.push(t.gate_note);
     if (p.mergeable === 'CONFLICTING') why.push('conflict');
     if (['FAILURE', 'ERROR'].includes(ci)) why.push('CI 失敗'); else if (['PENDING', 'EXPECTED'].includes(ci)) why.push('CI 実行中');
@@ -149,10 +159,10 @@ async function collect(st) {
     why.push(...(c?.gaps ?? []));
     return {
       id, ref, repo: p.repository.name, number: p.number, title: p.title, url: p.url, since: p.timelineItems.nodes[0]?.createdAt ?? p.createdAt, lines: p.additions + p.deletions,
-      review_required: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(p.reviewDecision), approved: p.reviewDecision === 'APPROVED', why, first,
+      review_required: ['REVIEW_REQUIRED', 'CHANGES_REQUESTED'].includes(p.reviewDecision), approved: p.reviewDecision === 'APPROVED', why, first, shares, gone,
       head: p.headRefOid, hard: [...scan.hard, ...(dup.length ? [{ rule: 'dup', why: `${dup.join('・')} と同じ issue の PR。1 本を選び、他方を閉じる` }] : [])], soft: [...scan.soft, ...bodyHits(p.repository.nameWithOwner, p.body)],
       report_url: rep?.url ?? '', counts: rep?.counts ?? {}, task: t ? { id: t.id, link: t.t3_link || '' } : null,
-      open_checks: checksOf(rep), judge_key: (c?.gaps ?? []).length ? '' : hash(`${p.headRefOid} ${rep?.key ?? ''}`),
+      open_checks: checksOf(rep), judge_key: (c?.gaps ?? []).length ? '' : hash(`${p.headRefOid} ${rep?.key ?? ''}${markOf(p.body)}`),
       _: { files: scan.files, goal: goalOf(p), issues: [...refs].filter(([r]) => S.get(r)?.__typename === 'Issue' && S.get(r).state === 'OPEN' && !p.closingIssuesReferences.nodes.some(i => i.url === S.get(r).url)).map(([r, line]) => `${r} ${S.get(r).title}\n  「${line}」`), notes: rep?.notes ?? [], body: rep ? '' : p.body.slice(0, 1500), refs: [...refs].filter(([r]) => openPr(r)).map(([r, line]) => ({ ref: r, title: S.get(r).title, line })) },
     };
   });
@@ -166,7 +176,7 @@ const STOPS = {
   infra: { fixed: true, by: '合図', name: 'アプリの外の状態との連携', rule: 'アプリのコードの外に状態を持つもの (インフラ、キャッシュ、キュー、ストレージ、連携先の外部サービス、環境ごとの設定、既存データの補正) と、噛み合わせが要る変更。マージだけでは終わらず、反映の順番・インフラの準備・キャッシュの作り直し・データの投入・設定の投入・権限の付与などが外で要るか、外へ送る・外から読む内容や対象が変わるなら止める。設定やフラグで閉じていても止める (有効にするときの作業が残るため)。外とのやり取りがまったく同じで、外の作業も要らないなら止めない' },
   tx: { fixed: true, by: '合図', name: 'トランザクション境界の変更', rule: 'まとめて commit・rollback する範囲を変える。別々だった処理を 1 つにまとめる、1 つを分ける・1 件ごとにする、一部を外へ出す、分離レベルを変える。新しく足した入口が自分のトランザクションを持つだけ、処理の置き場所が変わっても範囲が同じだけなら止めない' },
   dup: { fixed: true, by: '確定', name: '同じ issue の PR が複数', rule: '同じ issue を閉じる PR が並んでいる。1 本を選び、他方を閉じる' },
-  lost: { fixed: true, by: '合図', name: '残る課題が失われる', rule: 'この PR が閉じる issue やその親の目的のうち、見送った部分を追う open の issue が無い。目的の一部を見送って merge するのはよいが、issue が閉じて課題ごと消えるなら止める。残りの範囲が書かれた open の issue があれば止めない (親が open なだけで、残りがどこにも書かれていなければ止める)' },
+  lost: { fixed: true, by: '合図', name: '残る課題が失われる', rule: 'この PR が閉じる issue やその親の目的のうち見送った部分か、マージ後に残る作業 (インフラの準備、DB の移行、キャッシュの作り直し、設定の投入、データの補正など) を追う open の issue が無い。PR 本文の「残タスク」に書いてあるだけでは、マージすると見えなくなる。目的の一部を見送って merge するのはよいが、issue が閉じて課題ごと消えるなら止める。残りの範囲が書かれた open の issue があれば止めない (親が open なだけで、残りがどこにも書かれていなければ止める)' },
   test: { fixed: true, by: '合図', name: 'テストの検証を弱める', rule: '落ちるテストを通すために、検証そのものを弱めている。DB の制約 (外部キーなど) を無効にする、比較を緩める、skip する、再実行や待ち時間で隠すなど。落ちる原因 (親の行が無いデータ、テスト間で残る状態、待ち方の誤り) を直して検証の強さを保っているなら止めない。検証を別のテストに移して消すときは、消した入力と assert の移し先がすべて示されていれば止めない' },
   heavy: { fixed: true, by: '合図', name: '重いテストを増やす・残す', rule: '入口 (controller・route・handler) のテストから DB を使う、またはサーバーを立てるテストを足す・広げる。入口に残る処理を usecase・validator・変換などに移し、移した先の軽いテストで確かめる形に直す。重いテストを消す・軽い層へ移す変更は止めない' },
   authz: { fixed: true, by: '判断', name: '権限・認可の変更', rule: '必要な権限の宣言、拒否・許可の範囲、画面での出し分け、権限を判定する時点を変える。今まで通っていた人が拒否される、または見えなかったものが見えるため' },
@@ -206,7 +216,7 @@ const signals = () => [...SIGNALS, ...(local.prBoard?.signals ?? []).map(x => ({
 const MIGRATION = /(^|\/)migrations?\/.*\.(sql|rb|py|go|ts|js)$/;
 const API_DEF = local.prBoard?.apiDef ? new RegExp(local.prBoard.apiDef) : null;
 function hitsOf(repo, files) {
-  const hard = [], soft = [], names = L => `${L.slice(0, 3).map(f => f.filename.split('/').at(-1)).join('、')}${L.length > 3 ? ` ほか ${L.length - 3} 件` : ''}`;
+  const hard = [], soft = [], defs = new Set(), names = L => `${L.slice(0, 3).map(f => f.filename.split('/').at(-1)).join('、')}${L.length > 3 ? ` ほか ${L.length - 3} 件` : ''}`;
   const ddl = files.filter(f => MIGRATION.test(f.filename)), apiDef = files.filter(f => API_DEF?.test(f.filename));
   if (ddl.length) hard.push({ rule: 'ddl', why: names(ddl) });
   if (apiDef.length) hard.push({ rule: 'api', why: names(apiDef) });
@@ -215,6 +225,7 @@ function hitsOf(repo, files) {
     if (x.body || (x.repo && x.repo !== repo)) continue;
     if (x.hard) {
       const L = files.filter(f => !TEST.test(f.filename) && !/\.mdx?$/.test(f.filename) && x.path.test(f.filename)), same = hard.find(h => h.rule === x.rule);
+      for (const f of L) defs.add(f.filename);
       if (L.length && same) same.why += `、${names(L)}`; else if (L.length) hard.push({ rule: x.rule, why: `${x.name}: ${names(L)}` });
       continue;
     }
@@ -242,7 +253,7 @@ function hitsOf(repo, files) {
     });
     if (hit.length) soft.push({ rule: x.rule, name: x.name, where: `${hit.slice(0, 3).join(' / ')}${hit.length > 3 ? ` ほか ${hit.length - 3} 件` : ''}` });
   }
-  return { hard, soft };
+  return { hard, soft, defs: [...defs] };
 }
 // 本文は head を変えずに書き直せるので、差分とは別に毎回見る
 const bodyHits = (repo, body) => signals().filter(x => x.body && (!x.repo || x.repo === repo)).flatMap(x => {
@@ -266,12 +277,16 @@ async function scanAll(list) {
 
 // 区分。待ち > 要レビュー > 要確認 > 自動候補 の順に、最初に当たったもの
 const NAME = { auto: '自動候補', review: '要レビュー', check: '要確認', wait: '待ち' };
+// マージ後に残る作業と、それを追う open の issue (無ければ url が空)
+const leftOf = (p, v) => (v?.left ?? []).map(x => ({ text: x.text, issue: x.issue, url: x.issue && !p.gone?.includes(x.issue) ? `https://github.com/${x.issue.replace('#', '/issues/')}` : '' }));
 const okOf = (st, id) => (typeof st.ok[id] === 'string' ? { memo: st.ok[id], hard: [] } : st.ok[id] ?? null);
 function stopsOf(st, p, v) {
   const ok = okOf(st, p.id), by = new Map(), hold = st.holds[p.id];
   if (hold) by.set(hold.rule || 'human', hold.note || '人が止めた');
   for (const x of p.hard) if (!ok?.hard.includes(x.rule)) by.set(x.rule, x.why);
   for (const x of v?.stops ?? []) by.set(x.rule, x.why);
+  const lost = ok ? [] : leftOf(p, v).filter(x => !x.url);
+  if (lost.length && !by.has('lost')) by.set('lost', `マージ後に残る作業の issue が無い: ${lost.map(x => x.text).join(' / ')}`);
   const order = ['human', ...Object.keys(STOPS)];
   return [...by].map(([rule, why]) => ({ rule, why })).sort((a, b) => order.indexOf(a.rule) - order.indexOf(b.rule));
 }
@@ -282,8 +297,10 @@ function classify(st, p, v) {
   if (stopsOf(st, p, v).length) return 'review';
   return v.checks.some(c => c.when === 'before') ? 'check' : 'auto';
 }
+// 外の状態に触る PR は、マージ後に残る作業を必ず挙げる (無ければ空の配列)
+const needsLeft = (p, v) => p.hard.some(x => x.rule === 'infra') || v.stops.some(x => x.rule === 'infra');
 // 合図に答えていない判断は使わない
-const answered = (p, v) => [...new Set(p.soft.map(x => x.rule))].every(r => v.stops.some(s => s.rule === r) || v.cleared.some(c => c.rule === r));
+const answered = (p, v) => (!needsLeft(p, v) || Array.isArray(v.left)) && [...new Set(p.soft.map(x => x.rule))].every(r => v.stops.some(s => s.rule === r) || v.cleared.some(c => c.rule === r));
 const verdictOf = (st, p) => { const v = st.verdicts[p.id]; return p.judge_key && v?.key === p.judge_key && v.stops && answered(p, v) ? v : null; };
 const needs = (st, p) => p.judge_key && !verdictOf(st, p);
 // 基準ごとの実績。候補のまま閉じた・人が止めたものは見逃し、止めたのに中身を変えずに merge したものは止めすぎの疑い
@@ -299,7 +316,7 @@ function docOf(st, prs) {
       const v = verdictOf(st, p), cat = classify(st, p, v);
       return {
         id: p.id, repo: p.repo, number: p.number, title: p.title, url: p.url, since: p.since, lines: p.lines, approved: p.approved, report_url: p.report_url, task: p.task?.id ?? '',
-        cat, wait: waitOf(p, v), why: p.why, first: p.first, stops: stopsOf(st, p, v), same: v?.same ?? false, reason: v?.reason ?? '', ok: okOf(st, p.id)?.memo ?? '',
+        cat, wait: waitOf(p, v), why: p.why, first: p.first, stops: stopsOf(st, p, v), same: v?.same ?? false, reason: v?.reason ?? '', ok: okOf(st, p.id)?.memo ?? '', left: leftOf(p, v), shares: p.shares,
         cleared: (v?.cleared ?? []).map(c => ({ ...c, name: p.soft.filter(x => x.rule === c.rule).map(x => x.name).join('、') })).filter(c => c.name),
         checks: v?.checks ?? p.open_checks.map(c => ({ id: c.id, text: c.text.slice(0, 160), when: '', who: '', risk: '' })),
       };
@@ -313,7 +330,7 @@ const tally = d => Object.keys(NAME).map(k => [NAME[k], d.items.filter(i => i.ca
 
 const [cmd, arg, ...rest] = process.argv.slice(2);
 fs.mkdirSync(DIR, { recursive: true });
-const st = { verdicts: {}, released: [], notified: {}, ok: {}, holds: {}, examples: [], history: [], track: {}, proposals: [], declined: [], versions: {}, hash: '', ...read(F.state, {}) };
+const st = { verdicts: {}, released: [], notified: {}, ok: {}, holds: {}, asked: {}, examples: [], history: [], track: {}, proposals: [], declined: [], versions: {}, hash: '', ...read(F.state, {}) };
 const facts = () => read(F.facts, null) ?? die('先に plan を実行してください');
 // 人が差し戻した記録。同じ PR は新しいもので置き換える
 const example = (id, rule, note, from, at) => { st.examples = [...st.examples.filter(x => x.id !== id), { id, rule, note, from, at }].slice(-100); };
@@ -337,7 +354,7 @@ const run = {
       if (m.state !== 'OPEN') {
         const t = st.track[old.id];
         if (t) st.history.push({ id: old.id, title: old.title, url: old.url, cat: t.cat, rules: t.rules, moved: t.head !== old.head, result: m.state.toLowerCase(), at: m.mergedAt ?? new Date().toISOString() });
-        for (const k of ['verdicts', 'notified', 'ok', 'holds', 'track']) delete st[k][old.id];
+        for (const k of ['verdicts', 'notified', 'ok', 'holds', 'asked', 'track']) delete st[k][old.id];
       }
     }
     st.history = st.history.filter(h => Date.now() - Date.parse(h.at) < HISTORY_DAYS * 86400e3);
@@ -363,6 +380,7 @@ const run = {
       p.report_url ? `評価報告: ${p.report_url}` : '評価報告: なし (差分を読んで判断する)',
       ...(p.hard.length ? [`確定した止める理由 (stops に書かなくてよい): ${p.hard.map(x => x.rule).join(', ')}`] : []),
       ...p.soft.map(x => `合図 ${x.rule} (stops か cleared で必ず答える): ${x.name}\n  「${x.where}」`),
+      ...(p.shares.length ? [`同じ定義を変える open の PR:\n${p.shares.map(x => `- ${x.text} ${x.title} (${x.file})`).join('\n')}`] : []),
       ...(okOf(st, p.id) ? [`人の了承: ${okOf(st, p.id).memo}`] : []),
       ...(p._.goal?.length ? [`目的の材料:\n${p._.goal.map(x => `- ${x}`).join('\n')}`] : []),
       ...(p._.goal?.length ? [`閉じずに残る issue のうち、本文で触れているもの:\n${p._.issues?.map(x => `- ${x}`).join('\n') || '- なし'}`] : []),
@@ -403,6 +421,24 @@ const run = {
     }
     write(F.state, { ...st, proposals: list.map(({ action, name, rule, risk, prs }) => ({ action, name, rule, risk, prs })) });
     return `見直し案 ${list.length} 件`;
+  },
+  leftover() {
+    if (!arg?.trim()) die('使い方: leftover <依頼の文面>');
+    const sent = [], bad = [], none = [];
+    for (const p of facts().prs) {
+      const v = verdictOf(st, p), L = v && !okOf(st, p.id) ? leftOf(p, v).filter(x => !x.url) : [], a = st.asked[p.id];
+      // 書き足されれば判断し直しになるので、同じ PR に頼むのは 2 回まで、1 日おきにする
+      if (!L.length || a?.n >= 2 || (a && Date.now() - Date.parse(a.at) < 86400e3)) continue;
+      // 同じ定義を変える PR には同時に頼まない (issue が二重にできる)。先に頼んだ方が、両方の分をまとめる
+      if (!a && p.shares.some(x => { const b = st.asked[`${p.repo}-${x.text.slice(1)}`]; return b && Date.now() - Date.parse(b.at) < 86400e3; })) continue;
+      if (!p.task) { none.push(p.id); continue; }
+      if (sent.length >= ASK_MAX) break;
+      const msg = [`PR ${p.url} のマージ後に残る作業に、追う open の issue がありません。issue に切り出してください。`, '', ...L.map(x => `- ${x.text}${x.issue ? ` (${x.issue} は閉じている)` : ''}`), ...(p.shares.length ? ['', `同じ定義を変える open の PR: ${p.shares.map(x => `${x.url} (${x.file})`).join('、')}。作業をまとめられるなら 1 つの issue にし、両方の PR から指す。`] : []), '', arg.trim()].join('\n');
+      let r; try { r = JSON.parse(execFileSync('claude-task', ['send', p.task.id, '--', msg], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })); } catch (e) { try { r = JSON.parse(e.stdout); } catch { r = { ok: false, reason: String(e.stderr || e.message).trim().split('\n').at(-1) }; } }
+      if (r.ok) { st.asked[p.id] = { at: new Date().toISOString(), n: (a?.n ?? 0) + 1 }; sent.push(p.id); } else if (!r.skip) bad.push(`${p.id}: ${r.reason}`); // 作業中・聞き返し中は次の回に頼む
+    }
+    write(F.state, st);
+    return { sent: sent.length, text: [sent.length ? `依頼 ${sent.join(', ')}` : '', none.length ? `担当なし ${none.join(', ')}` : '', bad.length ? `届かない ${bad.join(' / ')}` : ''].filter(Boolean).join('、') || 'なし' };
   },
   decline() {
     const x = st.proposals.find(q => q.name === arg) ?? die(`案が無い: ${arg ?? ''} (今の案: ${st.proposals.map(q => q.name).join(' / ') || 'なし'})`);
@@ -449,12 +485,16 @@ const run = {
       if (!v.key || v.key !== p.judge_key) { ng('key が違う'); continue; }
       const stops = v.stops ?? [], cleared = v.cleared ?? [], open = [...new Set(p.soft.map(x => x.rule))].filter(r => !stops.some(s => s.rule === r) && !cleared.some(c => c.rule === r));
       if (!v.reason || typeof v.same !== 'boolean' || [...stops, ...cleared].some(x => !STOPS[x?.rule] || !x.why)) { ng(`reason / same / stops / cleared が不正 (rule は ${Object.keys(STOPS).join(', ')})`); continue; }
+      const left = v.left ?? [];
+      if (!Array.isArray(left) || left.some(x => !x?.text || (x.issue && !/^[\w.-]+\/[\w.-]+#\d+$/.test(x.issue)) || p._.refs.some(r => r.ref === x.issue))) { ng('left が不正 ({text, issue: "<org>/<repo>#N" か ""}。PR は行き先にできない)'); continue; }
+      if (stops.some(s => s.rule === 'lost') && !left.some(x => !x.issue)) { ng('lost で止めるなら、追う issue が無い作業を left に入れる (issue は空)'); continue; }
+      if (needsLeft(p, { stops }) && !v.left) { ng('infra に当たるので left が要る (残る作業が無ければ [])'); continue; }
       if (open.length) { ng(`合図 ${open.join(', ')} に答えていない`); continue; }
       const ids = new Set(p.open_checks.map(c => c.id)), miss = [...ids].filter(i => !cs.some(c => c.id === i)), ext = after.filter(r => !p._.refs.some(x => x.ref === r));
       if (miss.length) { ng(`確認 ${miss.join(', ')} の判断が無い`); continue; }
       if (ext.length) { ng(`after の ${ext.join(', ')} は材料に無い`); continue; }
       if (cs.some(c => (ids.size && !ids.has(c.id)) || !['before', 'after'].includes(c.when) || !['claude', 'human', 'observe'].includes(c.who) || !c.id || !c.text || !c.risk)) { ng('checks が不正'); continue; }
-      st.verdicts[v.id] = { key: v.key, same: v.same, reason: cut(v.reason, 200), stops: stops.map(x => ({ rule: x.rule, why: cut(x.why, 160) })), cleared: cleared.map(x => ({ rule: x.rule, why: cut(x.why, 160) })), after, checks: cs.map(c => ({ id: cut(c.id, 20), text: cut(c.text, 160), when: c.when, who: c.who, risk: cut(c.risk, 160) })) };
+      st.verdicts[v.id] = { key: v.key, same: v.same, reason: cut(v.reason, 200), stops: stops.map(x => ({ rule: x.rule, why: cut(x.why, 160) })), cleared: cleared.map(x => ({ rule: x.rule, why: cut(x.why, 160) })), ...(v.left ? { left: left.map(x => ({ text: cut(x.text, 160), issue: x.issue ?? '' })) } : {}), after, checks: cs.map(c => ({ id: cut(c.id, 20), text: cut(c.text, 160), when: c.when, who: c.who, risk: cut(c.risk, 160) })) };
       // 前提は次の plan を待たずに反映する (状態は材料を集めたときに open と分かっている)
       for (const r of after) if (!p.first.some(x => x.text === r.split('/')[1])) p.first.push({ text: r.split('/')[1], url: `https://github.com/${r.replace('#', '/pull/')}` });
     }
@@ -489,5 +529,5 @@ const run = {
       .map(([k, g]) => `${k} +${g.length}: ${g.slice(0, 3).map(i => `${i.repo}#${i.number}`).join(', ')}${g.length > 3 ? ' ほか' : ''}`).join(' / ');
     return { msg, text: tally(d) };
   },
-}[cmd] ?? die('使い方: plan | todo | verdict <file> | build | synced <path>=<version>... | feedback <file> | propose <file> | decline <案の名前> <理由> | ok <メモ> <id>... | stop <基準> <メモ> <id>... | scan <id>... | rejudge <id>... | rules');
+}[cmd] ?? die('使い方: plan | todo | verdict <file> | build | synced <path>=<version>... | feedback <file> | propose <file> | decline <案の名前> <理由> | ok <メモ> <id>... | stop <基準> <メモ> <id>... | scan <id>... | leftover <文面> | rejudge <id>... | rules');
 try { const r = await run(); console.log(typeof r === 'string' ? r : JSON.stringify(r)); } catch (e) { die(e.message); }

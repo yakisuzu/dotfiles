@@ -112,6 +112,8 @@ function prRow(p,k,skip){
   var t=el("span","tt say");add(t,link(p.repo+"#"+p.number,p.url),document.createTextNode(" "+p.title+" "));
   st.filter(function(x){return x.rule!==skip}).forEach(function(x){add(t,el("span","pill"+(k==="wait"?"":" p-bad"),rule(x.rule).name),document.createTextNode(" "))});
   if(k==="review"&&b.length)add(t,el("span","pill p-warn","マージ前の確認 "+b.length));
+  if((p.left||[]).length)add(t,el("span","pill p-warn","マージ後の作業 "+p.left.length),document.createTextNode(" "));
+  if((p.shares||[]).length)add(t,el("span","pill p-warn","反映が重なる PR "+p.shares.length),document.createTextNode(" "));
   if(p.approved)add(t,el("span","pill p-ok","承認済み"));
   if(S.fb[p.id])add(t,document.createTextNode(" "),el("span","pill p-run","判断を記録済み"));
   add(s,t);add(d,s);
@@ -121,6 +123,8 @@ function prRow(p,k,skip){
     if(p.reason&&p.reason!==say)add(n,el("div",null,p.reason));
     st.forEach(function(x){if(x.why!==say&&x.why!==p.reason)add(n,el("div",null,rule(x.rule).name+": "+x.why))});
     if((p.first||[]).length){var fr=el("div");add(fr,el("span","sub","先に: "));p.first.forEach(function(x,i){if(i)add(fr,document.createTextNode("、"));add(fr,link(x.text,x.url))});add(n,fr)}
+    (p.left||[]).forEach(function(x){var r=el("div");add(r,el("span","sub","マージ後に残る: "),document.createTextNode(x.text+" "),x.url?link(x.issue.split("/")[1],x.url):el("span","pill p-bad","issue なし"));add(n,r)});
+    if((p.shares||[]).length){var sr=el("div");add(sr,el("span","sub","同じ定義を変える PR (反映をまとめるか、順番を決める): "));p.shares.forEach(function(x,i){if(i)add(sr,document.createTextNode("、"));add(sr,link(x.text,x.url),document.createTextNode(" "+x.file))});add(n,sr)}
     (p.cleared||[]).forEach(function(c){add(n,el("div","q","合図「"+c.name+"」を見て、止めなかった理由: "+c.why))});
     if(p.ok)add(n,el("div","q","了承済み: "+p.ok));
     b.forEach(function(c){add(n,check(p,c,k!=="check"))});
