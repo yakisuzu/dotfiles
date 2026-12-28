@@ -50,7 +50,7 @@ export const sh = (cmd: string, env: Record<string, string> = {}, texts: Record<
 export const cli = (name: string, cmd: string, env: Record<string, string> = {}, texts: Record<string, string> = {}) =>
   T3.step(name, { returns: Schema.String, retry: { times: 0 } }, sh(cmd, env, texts));
 
-// 定期実行を動かす時間帯: 平日の from 時〜23 時台
+// 定期実行を動かす時間帯: 平日の from 時〜23 時台。直しの列を流す 9 時からの範囲は、claude-task の drainHours と同じに保つ
 export const workHours = (from = 9) => { const d = new Date(); return d.getDay() >= 1 && d.getDay() <= 5 && d.getHours() >= from && d.getHours() <= 23; };
 
 // 卍解しているか (claude-task bankai)。作業を自動で起動するのは有効な間だけ。回収も、有効な間は時間帯に関係なく全部動かす

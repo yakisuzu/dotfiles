@@ -1969,7 +1969,8 @@ function cmdBankai(args) {
     return;
   }
   if (op !== 'on') die('bankai: on / off (引数なしで表示)');
-  const m = { dirs: [], skip: [], slots: null, until: epochNow() + 86400 };
+  // since は途切れずに卍解している間の始まり (掛け直しても引き継ぐ)
+  const m = { dirs: [], skip: [], slots: null, since: bankaiMode()?.since ?? epochNow(), until: epochNow() + 86400 };
   for (let i = 1; i < args.length; i += 2) {
     const h = args[i].match(/^(\d{1,3})h$/);
     if (h) {
@@ -2262,8 +2263,8 @@ async function laneEvents(w, mode) {
     }
   }
   // 直しの順番待ちが進まない (前の直しが終わらない・届けられない)。先頭が入れ替われば、また最初から数える
-  const head = fixQueueHead();
-  if (head && epochNow() - head.at >= FIX_QUEUE_STUCK_SEC) once(`fix-queue ${head.ref} ${head.at}`, `直しの順番待ちが進んでいない: 先頭 ${head.id} ${head.ref} が ${Math.floor((epochNow() - head.at) / 3600)} 時間待ち、列 ${head.count} 件 — 動いている直しの thread が止まっていないかを見る`);
+  const head = fixQueueHead(mode);
+  if (head && head.waited >= FIX_QUEUE_STUCK_SEC) once(`fix-queue ${head.ref} ${head.at}`, `直しの順番待ちが進んでいない: 先頭 ${head.id} ${head.ref} が ${Math.floor(head.waited / 3600)} 時間待ち、列 ${head.count} 件 — 動いている直しの thread が止まっていないかを見る`);
   for (const l of portLong()) once(`port-long ${l.sids[0]} ${l.at}`, `サーバーを ${Math.floor((nowe - l.at) / 60)} 分使い続けている: ポート ${leaseLabel(l)}`);
   for (const x of brokenWorkflows()) once(`workflow ${x.run}`, `定期実行が止まった: ${x.name} (${x.status}) ${cpSlice(x.note, 0, 200)} — t3 workflow show ${x.run}`);
   return { handle, notices, lanes, seen, starved, hot, // 起動できる作業が足りなくても、空きがあれば解放を呼ぶ (入口からの補充は解放がする)。尽きているときは 10 分ごとの解放に任せる
@@ -3208,14 +3209,30 @@ function notifyMac(title, msg, url = '', taskId = '') {
 
 // 順番待ちの列の先頭。FIX_QUEUE_STUCK_SEC を超えて待っていれば、見張りが拾う
 const FIX_QUEUE_STUCK_SEC = 3 * 3600;
-function fixQueueHead() {
+// 列を流せる時間帯 (平日 9〜23 時台)。workflow の workHours (t3/workflows/_lib.ts) と同じに保つ
+const drainHours = d => d.getDay() >= 1 && d.getDay() <= 5 && d.getHours() >= 9;
+// from から今までのうち、列を流せた秒数 (時間帯の中と、卍解していた間)
+function drainableSec(from, mode) {
+  const to = epochNow();
+  let sum = 0;
+  for (let s = from, next; s < to; s = next) {
+    const d = new Date(s * 1000);
+    next = Math.min(to, s + 3600 - d.getMinutes() * 60 - d.getSeconds());
+    if (drainHours(d)) sum += next - s;
+    else if (mode) sum += Math.max(0, next - Math.max(s, mode.since ?? 0));
+  }
+  return sum;
+}
+function fixQueueHead(mode) {
   let st = {};
   try { st = readJson(collectStateFile()); } catch { /* 回収がまだ動いていない */ }
   const q = st._queue ?? [];
-  // まとめて頼まれた列は長く待つのが普通なので、待ち時間は最後に 1 件届けた時刻から数える
+  // まとめて頼まれた列は長く待つのが普通なので、待ち時間は最後に 1 件届けた時刻から数える。列を流さない時間は待ちに数えない
   const last = Math.max(0, ...Object.values(st).map(v => v?.last_sent ?? 0)), ready = q.filter(x => !x.wait);
   const head = sortBy(ready, x => [x.ask ? 1 : 0, x.at])[0];
-  return head ? { ...head, at: Math.max(head.at, last), count: q.length } : null;
+  if (!head) return null;
+  const at = Math.max(head.at, last);
+  return { ...head, at, waited: drainableSec(at, mode), count: q.length };
 }
 // 担当 session の最後の動きがエラーで終わったままか (T3 の起動の失敗は thread に、API のエラーは session の記録に残る)
 function brokeOff(t) {
