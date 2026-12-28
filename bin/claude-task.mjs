@@ -3251,6 +3251,7 @@ async function drainFixes(state, tasks, { dry = false } = {}) {
   return r;
 }
 
+const COLLECT_LOCK_SEC = 300;
 async function cmdCollect(args) {
   let json = false, dry = false, holds = false, drain = false, started = false, instructions = '', release = '', stalledInstr = '', awayInstr = '';
   for (let i = 0; i < args.length; i++) {
@@ -3295,8 +3296,10 @@ async function cmdCollect(args) {
     return;
   }
   if (!commandV('gh')) die('collect: gh が必要です');
-  // 状態は最初に読んで最後に書くので、同時に走ると同じ残件を二重に頼む。後から来た方は何もしない
-  if (!dry && !holdLock('collect')) { if (drain) out('回収が実行中 (今回は何もしない)'); else die('collect: 別の回収が実行中です'); return; }
+  // 状態は最初に読んで最後に書くので、同時に走ると同じ残件を二重に頼む。1 つずつ実行する。
+  // 順番の届け直し (--drain) は次の回があるので、ほかが実行中なら何もしない。回収は同じ時刻に始まる --drain の終わりを待つ
+  if (!dry && drain && !holdLock('collect')) { out('回収が実行中 (今回は何もしない)'); return; }
+  if (!dry && !drain) for (let i = 0; !holdLock('collect'); i++) { if (i >= COLLECT_LOCK_SEC) die('collect: 別の回収が終わりません'); sleepMs(1000); }
   let state = {};
   try { state = readJson(collectStateFile()); } catch { state = {}; }
   if (drain) {
