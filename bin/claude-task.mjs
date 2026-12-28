@@ -146,11 +146,12 @@
 //                                    session が終わったまま 10 分たったものは、見張りが止める。60 分使い続けているものは、見張りの調整役が担当 session に確かめる
 //   claude-task remind [--take]      作業以外 (分析・依頼・epic) と、待ちに入ったままのタスクのうち、人が見ないと進まないものを挙げる。--take は定期実行用で、1 日 1 回だけ返す
 //   claude-task intake [--add] [--json] [--refill N] [--dirs D1,D2]   入口 (local.json の intake.sources) を見て、着手できる issue をタスクに積む。--add なしは見るだけ
-//   claude-task collect --instructions <方針> [--stalled-instructions <方針> [--away-instructions <方針>]] [--json] | --started --stalled-instructions <方針> [--json] | --drain | --dry-run [--json] | --holds [--json] | --release <owner/repo#N | T-n>
+//   claude-task collect --instructions <方針> [--stalled-instructions <方針> [--away-instructions <方針>]] [--json] | --started --stalled-instructions <方針> [--json] | --drain | --dry-run [--json] | --holds [--json] | --release <owner/repo#N | T-n> | --ask <owner/repo#N> -- <依頼文>
 //                                    PR の片付けと残件の差し戻し (回収)。PR がすべて merge 済みのタスクを done にし (生きている idle の session に完了を伝える)、
 //                                    ready (draft でない) の open な PR ごとに残件 (CI の fail、未 resolve の review thread。最後が PR 作者の返信の thread は数えない。ただし bot の thread は resolve まで数える)、conflict、check の gaps (評価報告の件数など。報告が無いものも、CI が終わっていれば数える)) を数えて
 //                                    担当 session に send と同じ届け方で依頼する。開始待ち・保留中 (start_on / hold_until 前) のタスクは PR も読まない。待ち先 (blocked_by) の PR がまだ ready でないタスクは片付けだけで残件を数えない。session も thread も無ければ head branch の worktree が残る repo で起動する。
 //                                    依頼は順番待ちの列に積み、同時に 3 件まで古い順に届ける。--drain は PR を読まずに、空いた分だけ列の続きを届ける。
+//                                    --ask は、人が決めた直しを同じ列に積む (残件の直しの後に、同時 3 件までで届く。待ち先の PR も列にあれば、その直しが終わってから)。
 //                                    --started は起動済みで PR が ready になる前の作業だけを見る (続きを頼む・起動し直す・基準を満たした draft を ready にする)。片付け・ready の PR の直し・PR の引き取りはしない。定期実行の時間帯の外で使う。
 //                                    --stalled-instructions を渡すと、枠の中 (起動済みで PR が ready になる前) で止まっている作業も拾う: idle の session に続きを頼み (1 回 2 件まで)、
 //                                    終了済みはタスクの dir で起動し直す。2 日以上動いていなければ --away-instructions の文面を先頭に足す。
@@ -2979,6 +2980,8 @@ const COLLECT_NUDGE_MAX = 2;
 // ready の PR の直しを同時に動かす数。ready の PR は枠に数えないので、base が動いて一斉に残件が出たときの歯止めはここだけになる。
 // 残件は順番待ちの列 (state の _queue) に積み、空いた分だけ古い順に届ける (回収の最後と、collect --drain)
 const COLLECT_FIX_SLOTS = 3;
+// 人がまとめて頼んだ直し (collect --ask) も同じ列に載せる。残件ではないので、PR の状態には数えず `ask:<ref>` に送った時刻だけを残す。
+// 届ける順は残件の後。待ち先の PR が直っていなければ、その後に回す
 // 頼んだ直しがエラー (起動の時間切れ、利用上限など) で止まったら、進んでいないので依頼の回数に数えずに頼み直す。続くときは人に渡す
 const COLLECT_ERROR_MAX = 10;
 const COLLECT_AWAY_DAYS = 2;
@@ -3205,9 +3208,13 @@ function notifyMac(title, msg, url = '', taskId = '') {
 // 順番待ちの列の先頭。FIX_QUEUE_STUCK_SEC を超えて待っていれば、見張りが拾う
 const FIX_QUEUE_STUCK_SEC = 3 * 3600;
 function fixQueueHead() {
-  let q = [];
-  try { q = readJson(collectStateFile())._queue ?? []; } catch { /* 回収がまだ動いていない */ }
-  return q.length ? { ...sortBy(q, x => [x.at])[0], count: q.length } : null;
+  let st = {};
+  try { st = readJson(collectStateFile()); } catch { /* 回収がまだ動いていない */ }
+  const q = st._queue ?? [];
+  // まとめて頼まれた列は長く待つのが普通なので、待ち時間は最後に 1 件届けた時刻から数える
+  const last = Math.max(0, ...Object.values(st).map(v => v?.last_sent ?? 0)), ready = q.filter(x => !x.wait);
+  const head = sortBy(ready, x => [x.ask ? 1 : 0, x.at])[0];
+  return head ? { ...head, at: Math.max(head.at, last), count: q.length } : null;
 }
 // 担当 session の最後の動きがエラーで終わったままか (T3 の起動の失敗は thread に、API のエラーは session の記録に残る)
 function brokeOff(t) {
@@ -3228,22 +3235,27 @@ function fixingIds(state, tasks) {
 }
 // 順番待ちの列から、空いている分だけ古い順に届ける。届いたものは state に記録し、残りは列に残す
 async function drainFixes(state, tasks, { dry = false } = {}) {
-  const queue = sortBy(state._queue ?? [], q => [q.at]), r = { sent: [], waiting: [], skipped: [], errors: [], left: [] };
+  const queue = sortBy(state._queue ?? [], q => [q.ask ? 1 : 0, q.at]), r = { sent: [], waiting: [], skipped: [], errors: [], left: [] };
   const live = new Map(tasks.map(t => [t.id, t]));
   let free = queue.length && !machineHot() ? COLLECT_FIX_SLOTS - fixingIds(state, tasks).length : 0;
+  const asks = queue.filter(q => q.ask), hard = asks.length ? await hardBlockers(tasks.filter(t => asks.some(q => q.id === t.id))) : new Map();
+  const undone = new Set(asks.length ? [...asks.map(q => q.id), ...fixingIds(state, tasks)] : []);
   for (const q of queue) {
     if (!live.has(q.id) || ['start', 'hold'].includes(gateOf(live.get(q.id), today()))) continue; // 待つ間に閉じた・保留にした
-    if (free <= 0) { r.left.push(q); continue; }
+    if (q.ask) q.wait = !!hard.get(q.id)?.length || (live.get(q.id).blocked_by ?? []).some(b => undone.has(b));
+    if (free <= 0 || q.wait) { r.left.push(q); continue; }
     const pr = await viewPr(q.ref);
     if (pr.error) { r.left.push(q); r.errors.push({ id: q.id, ref: q.ref, error: `PR を読めない (次の回に回す): ${pr.error}` }); continue; }
     if (pr.state !== 'OPEN') continue; // 待つ間に merge・close された
     const d = deliver(q.id, q.msg, { spawnDir: q.spawn_dir, spawnBackend: q.spawn_dir ? 't3' : '', dry, ref: q.ref });
     if (d.ok) {
       free--;
+      if (q.ask) { state[`ask:${q.ref}`] = { id: q.id, last_sent: epochNow() }; r.sent.push({ ...q.brief, via: d.via, count: 1 }); continue; }
       const st = state[q.ref] ?? { id: q.id, sent: 0, hold: '' };
       state[q.ref] = { ...st, sent: st.sent + 1, sig: q.sig, last_sent: epochNow() };
       r.sent.push({ ...q.brief, via: d.via, count: st.sent + 1 });
-    } else if (d.skip === 'waiting') r.waiting.push(q);
+    } else if (q.ask) { r.left.push(q); if (!d.skip) r.errors.push({ id: q.id, ref: q.ref, error: d.reason }); } // 人の依頼は、届くまで列に残す
+    else if (d.skip === 'waiting') r.waiting.push(q);
     else if (d.skip) r.skipped.push({ ...q.brief, reason: d.reason });
     else r.errors.push({ id: q.id, ref: q.ref, error: d.reason }); // 送信・起動の失敗は見送りに混ぜず、エラーとして見せる
   }
@@ -3253,7 +3265,7 @@ async function drainFixes(state, tasks, { dry = false } = {}) {
 
 const COLLECT_LOCK_SEC = 300;
 async function cmdCollect(args) {
-  let json = false, dry = false, holds = false, drain = false, started = false, instructions = '', release = '', stalledInstr = '', awayInstr = '';
+  let json = false, dry = false, holds = false, drain = false, started = false, instructions = '', release = '', ask = '', askMsg = '', stalledInstr = '', awayInstr = '';
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--json') json = true;
@@ -3265,7 +3277,26 @@ async function cmdCollect(args) {
     else if (a === '--stalled-instructions') stalledInstr = args[++i] ?? '';
     else if (a === '--away-instructions') awayInstr = args[++i] ?? '';
     else if (a === '--release') release = args[++i] ?? '';
+    else if (a === '--ask') ask = args[++i] ?? '';
+    else if (a === '--' && ask) { askMsg = args.slice(i + 1).join(' '); break; }
     else die(`collect: 不明な引数 ${a}`);
+  }
+  if (ask) {
+    const t = (await enriched({ repos: 'none' })).tasks.find(x => (x.prs ?? []).map(jqRaw).includes(ask));
+    if (!t) die(`collect: ${ask} を持つ未完了のタスクがありません`);
+    if (!askMsg.trim()) die('collect: 使い方: collect --ask <owner/repo#N> -- <依頼文>');
+    if (t.t3_thread_id === '' && !t.session_alive) die(`collect: ${t.id} に届け先の session も thread もありません`);
+    const pr = await viewPr(ask);
+    if (pr.error || pr.state !== 'OPEN') die(`collect: ${ask} は open の PR ではありません${pr.error ? ` (${pr.error})` : ''}`);
+    for (let i = 0; !holdLock('collect'); i++) { if (i >= COLLECT_LOCK_SEC) die('collect: 別の回収が終わりません'); sleepMs(1000); }
+    let st = {};
+    try { st = readJson(collectStateFile()); } catch { st = {}; }
+    const url = `https://github.com/${ask.replace('#', '/pull/')}`;
+    const msg = `${askMsg.trim()}\n\n対象の PR: ${url} (${t.id})。merge はしない。終わったら \`claude-task log ${t.id} "${COLLECT_DONE}"\`、人の判断が要って進められなければ \`claude-task log ${t.id} "${COLLECT_HUMAN}: <決めてほしい点を 1 行>"\` を 1 回実行して止まる。`;
+    st._queue = [...(st._queue ?? []).filter(q => !(q.ask && q.ref === ask)), { ask: true, id: t.id, ref: ask, msg, spawn_dir: '', at: epochNow(), brief: { id: t.id, title: t.title, ref: ask, url, residuals: ['人からの依頼'] } }];
+    writeJsonAtomic(collectStateFile(), st);
+    out(`列に積みました: ${t.id} ${ask} (列 ${st._queue.length} 件)`);
+    return;
   }
   if (release) {
     // 要確認を外す (人が見終えた)。依頼の回数も 0 に戻し、次回の回収から依頼を再開する
@@ -3317,7 +3348,7 @@ async function cmdCollect(args) {
   const R = { merged: [], resolved: [], sent: [], skipped: [], held: [], holding: [], errors: [], closed_unmerged: [], gated: [], blocked: [], waiting: [], draft: [], promoted: [], adopted: [], remind: [], queued: [] };
   // --started は起動済みの作業だけを見る。見なかった PR の状態 (依頼の回数・要確認・順番待ち) は消さずに残す
   const seen = new Set(started ? Object.keys(state) : ['_queue']);
-  const queuedAt = new Map((state._queue ?? []).map(q => [q.ref, q.at])), queue = [], toHoldOf = new Map();
+  const asks = (state._queue ?? []).filter(q => q.ask), queuedAt = new Map((state._queue ?? []).filter(q => !q.ask).map(q => [q.ref, q.at])), queue = [], toHoldOf = new Map();
   const tasks = [];
   for (const t of e.tasks.filter(t => t.status !== 'done' && t.status !== 'dropped' && (t.prs ?? []).length > 0 && (!started || (t.type === 'work' && t.status === 'running')))) {
     // 日付ゲート中 (開始待ち・保留中) は PR も読まない。要確認の状態は消さずに残す
@@ -3437,7 +3468,7 @@ async function cmdCollect(args) {
       state[f.ref] = st;
     }
   }
-  if (!started) state._queue = queue;
+  if (!started) state._queue = [...queue, ...asks];
   const sentNow = started ? { sent: [], skipped: [], errors: [], left: [], waiting: [] } : await drainFixes(state, e.tasks, { dry });
   R.sent.push(...sentNow.sent); R.skipped.push(...sentNow.skipped); R.errors.push(...sentNow.errors);
   R.queued.push(...sentNow.left.map(q => q.brief));
@@ -3600,6 +3631,7 @@ async function cmdCollect(args) {
     R.remind.push(x);
   }
   // 閉じた・タスクから外れた PR の状態は捨てる
+  for (const [k, v] of Object.entries(state)) if (k.startsWith('ask:') && nowe - v.last_sent < COLLECT_STALE_SEC) seen.add(k);
   seen.add('_errors'); // 下で使う、前回のエラーの印
   for (const k of Object.keys(state)) if (!seen.has(k)) delete state[k];
   // エラーは中身が変わった回だけ人に知らせる (同じエラーが続く間は 30 分ごとに鳴らさない)。直れば印を消す
