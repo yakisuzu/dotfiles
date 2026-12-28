@@ -13,6 +13,7 @@ const criteria = `
 - 差分と評価報告を読んで決める。行数・パス・題名だけで決めない。「なんとなく不安」「大きい」は理由にならない
 - 「止める理由にしないもの」だけの論点は、stops に入れずに reason に書く (人が知っておけばよいこと)
 - 「合図」がある PR は、該当の行とその前後を読み、当たれば stops、当たらなければ cleared に入れて why にその根拠を書く。「人が差し戻した実例」と同じ作りなら止める
+- 目的の材料があれば、この PR が見送った部分を挙げ、それを追う open の issue があるかを確かめる (本文で触れている issue、親とその子を読む)。どこにも残らないなら lost で止め、why に残すべき課題を書く。見送ること自体は止める理由にしない
 - 止める理由に当たるか迷い、間違うと直しにくい (データ・お金・権限・外との約束) なら止める。それ以外で迷ったら止めない
 - 自動ではマージしない。自動候補は提案で、マージは人がする。候補の当たり外れを見て基準を直していく
 
@@ -65,7 +66,7 @@ ${criteria}` : ""}
 
 export const prBoard = T3.workflow(
   "確-PR 一覧",
-  { version: 10, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
+  { version: 12, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     // 卍解中は夜や休日も PR が ready になり続けるので、止めない
     if (!workHours(10) && !(yield* bankaiOn())) return yield* T3.skip("平日 10〜23 時以外は動かさない (卍解中を除く)");

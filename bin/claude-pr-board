@@ -14,6 +14,7 @@
 //   synced <path>=<version>...  db に書けたことを記録し、今回新しく知らせる内容 {msg, text} を出す
 //   feedback <file> ページで人が付けた判断 (db の feedback の全件。JSON 配列) を取り込む
 //   propose <file>  人の判断と結果から見つけた基準の見直し案 (JSON 配列) を検査して保存する。前の案は置き換える
+//   decline <案の名前> <理由>  人が見送った見直し案を記録し、出し直さないようにする
 //   ok <メモ> <id>...    人がその PR だけを了承したことを記録し、止める理由を外す (基準は変えない)
 //   stop <基準> <メモ> <id>...  人が差し戻した PR を、その基準の実例として記録する (一覧から消えた PR も <repo>-<番号> で渡せる)
 //   scan <id>...    機械で見つかる止める理由と合図だけを出す (閉じた PR でもよい。基準を足したときの試験に使う)
@@ -21,7 +22,7 @@
 //   rules           止める理由の一覧
 //
 // 設定 (~/.claude/local.json): prBoard.search は GitHub の検索条件。prBoard.apiDef は API定義のファイルの正規表現 (無ければ API定義の変更は止めない)。
-// prBoard.signals は repo 固有の合図: [{"rule": "<止める理由のキー>", "repo": "<owner/repo>", "path": "<ファイルの正規表現>", "added": "<足した行の正規表現>", "name": "<何が疑わしいか>"}]
+// prBoard.signals は repo 固有の合図: [{"rule": "<止める理由のキー>", "repo": "<owner/repo>", "path": "<ファイルの正規表現>", "added": "<足した行の正規表現>" (か "changed": "<増減を数える語の正規表現>"), "name": "<何が疑わしいか>"}]
 // 評価報告の読み取りは repo ごとに違うので、回収 (claude-task collect) と同じ collect.rules[].check に任せる:
 //   {"gaps": ["<ready に足りないもの>"], "report": {"key", "url", "counts": {"<名前>": n}, "checks": [{"id","text","detail","plan"}], "notes": ["<判断の材料>"]} | null}
 //   check が無い repo は、PR の事実と差分だけで LLM が判断する
@@ -51,7 +52,7 @@ const FIELDS = `number title url body createdAt headRefOid headRefName baseRefNa
  repository{name nameWithOwner defaultBranchRef{name}} labels(first:20){nodes{name}}
  timelineItems(itemTypes:[READY_FOR_REVIEW_EVENT],last:1){nodes{... on ReadyForReviewEvent{createdAt}}}
  reviewThreads(first:100){nodes{isResolved}}
- closingIssuesReferences(first:10){nodes{url blockedBy(first:10){nodes{${REF}}}}}
+ closingIssuesReferences(first:10){nodes{number title body url parent{number title body parent{number title body}} blockedBy(first:10){nodes{${REF}}}}}
  commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{... on CheckRun{name conclusion} ... on StatusContext{context state}}}}}}}`;
 
 // collect.rules の check を呼ぶ。規則の選び方は回収と同じ (dir の部分一致の最初の 1 件)
@@ -95,6 +96,14 @@ async function states(refs) {
     part.forEach((r, k) => { const x = d[`r${k}`]?.issueOrPullRequest; if (x) out.set(r, x); });
   }
   return out;
+}
+
+// 見送った部分が課題として残るかを見る材料: 閉じる issue とその親の書き出し、PR 本文の「採らなかった案」「やっていないこと」
+function goalOf(p) {
+  const cut = (s, n) => (s ?? '').replace(/<!--[\s\S]*?-->/g, '').replace(/\s+/g, ' ').trim().slice(0, n), up = [];
+  for (const i of p.closingIssuesReferences.nodes) for (let x = i, d = 0; x && d < 3; x = x.parent, d++) if (!up.some(u => u.n === x.number)) up.push({ n: x.number, text: `${d ? '親' : '閉じる issue'} #${x.number} ${x.title}: ${cut(x.body, 400)}` });
+  const left = (p.body ?? '').split(/^(?=#{2,3} )/m).filter(s => /^#+ .*(選択しなかった|採らなかった|やってない|やっていない|対象外)/.test(s)).map(s => cut(s, 700));
+  return [...up.slice(0, 5).map(u => u.text), ...left];
 }
 
 async function collect(st) {
@@ -144,7 +153,7 @@ async function collect(st) {
       head: p.headRefOid, hard: [...scan.hard, ...(dup.length ? [{ rule: 'dup', why: `${dup.join('・')} と同じ issue の PR。1 本を選び、他方を閉じる` }] : [])], soft: scan.soft,
       report_url: rep?.url ?? '', counts: rep?.counts ?? {}, task: t ? { id: t.id, link: t.t3_link || '' } : null,
       open_checks: checksOf(rep), judge_key: (c?.gaps ?? []).length ? '' : hash(`${p.headRefOid} ${rep?.key ?? ''}`),
-      _: { files: scan.files, notes: rep?.notes ?? [], body: rep ? '' : p.body.slice(0, 1500), refs: [...refs].filter(([r]) => openPr(r)).map(([r, line]) => ({ ref: r, title: S.get(r).title, line })) },
+      _: { files: scan.files, goal: goalOf(p), issues: [...refs].filter(([r]) => S.get(r)?.__typename === 'Issue' && S.get(r).state === 'OPEN' && !p.closingIssuesReferences.nodes.some(i => i.url === S.get(r).url)).map(([r, line]) => `${r} ${S.get(r).title}\n  「${line}」`), notes: rep?.notes ?? [], body: rep ? '' : p.body.slice(0, 1500), refs: [...refs].filter(([r]) => openPr(r)).map(([r, line]) => ({ ref: r, title: S.get(r).title, line })) },
     };
   });
 }
@@ -154,7 +163,9 @@ async function collect(st) {
 const STOPS = {
   ddl: { fixed: true, by: '確定', name: 'DB のスキーマ変更', rule: 'DB migration (DDL・索引・トリガー・データの書き換え) を含む' },
   api: { fixed: true, by: '確定', name: 'API定義の変更', rule: 'API定義のファイルを変える' },
+  tx: { fixed: true, by: '合図', name: 'トランザクション境界の変更', rule: 'まとめて commit・rollback する範囲を変える。別々だった処理を 1 つにまとめる、1 つを分ける・1 件ごとにする、一部を外へ出す、分離レベルを変える。新しく足した入口が自分のトランザクションを持つだけ、処理の置き場所が変わっても範囲が同じだけなら止めない' },
   dup: { fixed: true, by: '確定', name: '同じ issue の PR が複数', rule: '同じ issue を閉じる PR が並んでいる。1 本を選び、他方を閉じる' },
+  lost: { fixed: true, by: '合図', name: '残る課題が失われる', rule: 'この PR が閉じる issue やその親の目的のうち、見送った部分を追う open の issue が無い。目的の一部を見送って merge するのはよいが、issue が閉じて課題ごと消えるなら止める。残りの範囲が書かれた open の issue があれば止めない (親が open なだけで、残りがどこにも書かれていなければ止める)' },
   test: { fixed: true, by: '合図', name: 'テストの検証を弱める', rule: '落ちるテストを通すために、検証そのものを弱めている。DB の制約 (外部キーなど) を無効にする、比較を緩める、skip する、再実行や待ち時間で隠すなど。落ちる原因 (親の行が無いデータ、テスト間で残る状態、待ち方の誤り) を直して検証の強さを保っているなら止めない。検証を別のテストに移して消すときは、消した入力と assert の移し先がすべて示されていれば止めない' },
   heavy: { fixed: true, by: '合図', name: '重いテストを増やす・残す', rule: '入口 (controller・route・handler) のテストから DB を使う、またはサーバーを立てるテストを足す・広げる。入口に残る処理を usecase・validator・変換などに移し、移した先の軽いテストで確かめる形に直す。重いテストを消す・軽い層へ移す変更は止めない' },
   authz: { fixed: true, by: '判断', name: '権限・認可の変更', rule: '必要な権限の宣言、拒否・許可の範囲、画面での出し分け、権限を判定する時点を変える。今まで通っていた人が拒否される、または見えなかったものが見えるため' },
@@ -171,21 +182,23 @@ const PASS = [
   '見た目・文言・補助の表示・読み込み中や取り直し中の見え方',
   '失敗したときだけ・ごくまれな同時実行のときだけの差で、間違ったデータが残らないもの (エラーの範囲や順番、status、再試行で直るもの)',
   '速さ、取得の回数・順番・並列、ログの量と文言。結果が同じなら、効果が小さい・一部の条件で少し遅いことは理由にしない',
-  '書き方の好み、別案との比較、issue の閉じ方、対象外にした範囲、後続の進め方',
+  '書き方の好み、別案との比較、issue の閉じ方、対象外にした範囲、後続の進め方 (見送った部分がどの issue にも残らないなら lost)',
 ];
 const rulesText = () => `# 止める理由 (1 つでも当たれば人が見る)\n${Object.entries(STOPS).map(([k, x]) => `- ${k}: ${x.name}。${x.rule}`).join('\n')}\n\n# 止める理由にしないもの\n${PASS.map(x => `- ${x}`).join('\n')}`;
 
-// 差分から機械で見つける合図。added は足した行、drop は「消した検証の行 - 足した検証の行」で見る
+// 差分から機械で見つける合図。added は足した行、drop は「消した検証の行 - 足した検証の行」、
+// changed はテスト以外のファイルごとに、当たった語の足した数と消した数が違うかで見る (移動や字下げだけなら当たらない)
 const TEST = /(^|\/)(tests?|__tests__|specs?|e2e|scenarios)\/|\.(test|spec)\.[jt]sx?$|(Spec|Test)\.\w+$|_test\.\w+$/;
 const ASSERT = /\b(should|must|assert\w*|expect\w*|verify)\b/;
 const SIGNALS = [
+  { rule: 'tx', changed: /\blocalTx\w*|\bautoCommit\b|@Transactional\b|\$transaction\b|\b(with|in|begin|start)Transaction\w*/g, name: 'トランザクションの張り方が変わっている' },
   { rule: 'test', added: /foreign_?key_?checks?\W{0,6}(=|to|,)?\s*["'(]?(0|off|false)\b/i, name: '外部キー制約のチェックを無効にしている' },
   { rule: 'test', path: TEST, added: /\b(it|test|describe|context)\.(skip|todo|fixme)\b|\bx(it|describe)\(|@(Ignore|Disabled)\b|\bt\.Skip|\)?\s\bignore\s*(\(|in\b)|\bassume\(/, name: 'テストを skip している' },
   { rule: 'test', path: TEST, added: /\bretr(y|ies)\w*\s*[(:=]|\bThread\.sleep\b|\bwaitForTimeout\b|\bflaky\b/i, name: '再実行や待ち時間を足している' },
   { rule: 'test', path: TEST, drop: 3, name: '検証の行が減っている' },
   { rule: 'heavy', path: /(controller|route|router|handler|resource)\w*(spec|test|\.test|\.spec)\.\w+$/i, added: /\b(AutoSession|DBSession|DataSource|DriverManager|\w*RepositoryImpl|\w*(Db|DB)(Test|Spec|Migrate)\w*)\b|\b(INSERT INTO|DELETE FROM|TRUNCATE)\b/, name: '入口のテストから DB を使っている' },
 ];
-const signals = () => [...SIGNALS, ...(local.prBoard?.signals ?? []).map(x => ({ ...x, path: x.path && new RegExp(x.path), added: x.added && new RegExp(x.added) }))];
+const signals = () => [...SIGNALS, ...(local.prBoard?.signals ?? []).map(x => ({ ...x, path: x.path && new RegExp(x.path), added: x.added && new RegExp(x.added), changed: x.changed && new RegExp(x.changed, 'g') }))];
 const MIGRATION = /(^|\/)migrations?\/.*\.(sql|rb|py|go|ts|js)$/;
 const API_DEF = local.prBoard?.apiDef ? new RegExp(local.prBoard.apiDef) : null;
 function hitsOf(repo, files) {
@@ -197,6 +210,16 @@ function hitsOf(repo, files) {
   for (const x of signals()) {
     if (x.repo && x.repo !== repo) continue;
     const at = files.filter(f => f.status !== 'removed' && !/\.mdx?$/.test(f.filename) && (!x.path || x.path.test(f.filename)));
+    if (x.changed) {
+      const hit = files.filter(f => !TEST.test(f.filename) && !/\.mdx?$/.test(f.filename) && (!x.path || x.path.test(f.filename))).flatMap(f => {
+        const n = new Map();
+        for (const [c, d] of [['+', 1], ['-', -1]]) for (const l of lines(f, c)) if (!/^\s*(\/\/|\*|#|import\b)/.test(l)) for (const m of l.matchAll(x.changed)) n.set(m[0], (n.get(m[0]) ?? 0) + d);
+        const v = [...n].filter(([, k]) => k).map(([w, k]) => `${w} ${k > 0 ? '+' : ''}${k}`);
+        return v.length ? [`${f.filename.split('/').at(-1)}: ${v.join(', ')}`] : [];
+      });
+      if (hit.length) soft.push({ rule: x.rule, name: x.name, where: `${hit.slice(0, 6).join(' / ')}${hit.length > 6 ? ` ほか ${hit.length - 6} 件` : ''}` });
+      continue;
+    }
     if (x.drop) {
       const T = files.filter(f => x.path.test(f.filename)), n = c => T.reduce((s, f) => s + lines(f, c).filter(l => ASSERT.test(l)).length, 0), d = n('-') - n('+');
       if (d >= x.drop) soft.push({ rule: x.rule, name: x.name, where: `差し引き ${d} 行` });
@@ -276,7 +299,7 @@ const tally = d => Object.keys(NAME).map(k => [NAME[k], d.items.filter(i => i.ca
 
 const [cmd, arg, ...rest] = process.argv.slice(2);
 fs.mkdirSync(DIR, { recursive: true });
-const st = { verdicts: {}, released: [], notified: {}, ok: {}, holds: {}, examples: [], history: [], track: {}, proposals: [], versions: {}, hash: '', ...read(F.state, {}) };
+const st = { verdicts: {}, released: [], notified: {}, ok: {}, holds: {}, examples: [], history: [], track: {}, proposals: [], declined: [], versions: {}, hash: '', ...read(F.state, {}) };
 const facts = () => read(F.facts, null) ?? die('先に plan を実行してください');
 // 人が差し戻した記録。同じ PR は新しいもので置き換える
 const example = (id, rule, note, from, at) => { st.examples = [...st.examples.filter(x => x.id !== id), { id, rule, note, from, at }].slice(-100); };
@@ -327,11 +350,14 @@ const run = {
       ...(p.hard.length ? [`確定した止める理由 (stops に書かなくてよい): ${p.hard.map(x => x.rule).join(', ')}`] : []),
       ...p.soft.map(x => `合図 ${x.rule} (stops か cleared で必ず答える): ${x.name}\n  「${x.where}」`),
       ...(okOf(st, p.id) ? [`人の了承: ${okOf(st, p.id).memo}`] : []),
+      ...(p._.goal?.length ? [`目的の材料:\n${p._.goal.map(x => `- ${x}`).join('\n')}`] : []),
+      ...(p._.goal?.length ? [`閉じずに残る issue のうち、本文で触れているもの:\n${p._.issues?.map(x => `- ${x}`).join('\n') || '- なし'}`] : []),
       ...(p._.body ? [`本文:\n${p._.body}`] : []), ...p._.notes.map(n => `- ${n}`),
       `本文や報告で触れている open の PR:\n${p._.refs.map(r => `- ${r.ref} ${r.title}\n  「${r.line}」`).join('\n') || '- なし'}`,
       `残っている確認:\n${p.open_checks.map(c => `- ${c.id}: ${c.text}\n  詳細: ${c.detail}\n  報告の計画: ${c.plan || '-'}`).join('\n') || '- なし'}`,
     ].join('\n')),
     `\n# 基準の見直しの材料`,
+    `人が見送った見直し案 (言い換えても出さない):\n${st.declined.map(x => `- ${x.name}: ${x.rule} (見送った理由: ${x.why})`).join('\n') || '- なし'}`,
     `候補にしていたが、merge されずに閉じた PR:\n${st.history.filter(h => h.cat === 'auto' && h.result === 'closed').map(h => `- ${h.id}: ${h.title}`).join('\n') || '- なし'}`,
     `止めたが、中身を変えずに merge された PR:\n${st.history.filter(h => h.cat === 'review' && h.result === 'merged' && !h.moved).map(h => `- ${h.id} (${h.rules.join(', ')}): ${h.title}`).join('\n') || '- なし'}`,
     `人が「自動でよい」とした PR:\n${Object.keys(st.ok).map(i => `- ${i}: ${okOf(st, i).memo}`).join('\n') || '- なし'}`,
@@ -355,12 +381,22 @@ const run = {
   propose() {
     const list = JSON.parse(fs.readFileSync(arg, 'utf8')), ids = new Set([...facts().prs.map(p => p.id), ...st.history.map(h => h.id), ...st.examples.map(x => x.id)]);
     if (!Array.isArray(list)) die('案は配列で渡します');
+    const again = list.filter(x => st.declined.some(d => d.name === x?.name));
+    if (again.length) die(`人が見送った案です: ${again.map(x => x.name).join(', ')}`);
     for (const x of list) {
       const out = (x.prs ?? []).filter(i => !ids.has(i));
       if (!['add', 'relax'].includes(x.action) || !x.name || !x.rule || !x.risk || !(x.prs ?? []).length || out.length) die(`案「${x.name}」が不正: action (add / relax) / name / rule / risk と、もとになった PR が必要${out.length ? ` (記録に無い: ${out.join(', ')})` : ''}`);
     }
     write(F.state, { ...st, proposals: list.map(({ action, name, rule, risk, prs }) => ({ action, name, rule, risk, prs })) });
     return `見直し案 ${list.length} 件`;
+  },
+  decline() {
+    const x = st.proposals.find(q => q.name === arg) ?? die(`案が無い: ${arg ?? ''} (今の案: ${st.proposals.map(q => q.name).join(' / ') || 'なし'})`);
+    if (!rest[0]) die('使い方: decline <案の名前> <見送った理由>');
+    st.proposals = st.proposals.filter(q => q !== x);
+    st.declined = [...st.declined, { name: x.name, rule: x.rule, why: rest.join(' ') }].slice(-30);
+    write(F.state, st);
+    return `見送りを記録しました: ${x.name}`;
   },
   ok() {
     if (!arg || !rest.length) die('使い方: ok <メモ> <id>...');
@@ -439,5 +475,5 @@ const run = {
       .map(([k, g]) => `${k} +${g.length}: ${g.slice(0, 3).map(i => `${i.repo}#${i.number}`).join(', ')}${g.length > 3 ? ' ほか' : ''}`).join(' / ');
     return { msg, text: tally(d) };
   },
-}[cmd] ?? die('使い方: plan | todo | verdict <file> | build | synced <path>=<version>... | feedback <file> | propose <file> | ok <メモ> <id>... | stop <基準> <メモ> <id>... | scan <id>... | rejudge <id>... | rules');
+}[cmd] ?? die('使い方: plan | todo | verdict <file> | build | synced <path>=<version>... | feedback <file> | propose <file> | decline <案の名前> <理由> | ok <メモ> <id>... | stop <基準> <メモ> <id>... | scan <id>... | rejudge <id>... | rules');
 try { const r = await run(); console.log(typeof r === 'string' ? r : JSON.stringify(r)); } catch (e) { die(e.message); }
