@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Render profile data for shell and Markdown consumers.
+
+Usage:
+  tts-profile PROFILE
+  tts-profile markdown PROFILE
+
+The default output is shell assignments. The markdown format writes the
+profile's speechRules for prompt consumers.
+"""
+
+import json
+import re
+import shlex
+import sys
+from pathlib import Path
+
+
+def read_profile(path: Path) -> dict:
+    try:
+        profile = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"発話プロファイルを読み込めません: {path}") from exc
+    if not isinstance(profile, dict):
+        raise ValueError("発話プロファイルは JSON オブジェクトにしてください")
+    return profile
+
+
+def speech_rules(profile: dict) -> str:
+    rules = profile.get("speechRules")
+    if isinstance(rules, list) and all(isinstance(line, str) for line in rules):
+        rendered = "\n".join(rules)
+    elif isinstance(rules, str):
+        rendered = rules
+    else:
+        raise ValueError("speechRules は文字列または文字列の配列にしてください")
+    if not rendered.strip():
+        raise ValueError("speechRules が空です")
+    return rendered.rstrip() + "\n"
+
+
+def style_map(value: object) -> str:
+    if not isinstance(value, dict):
+        raise ValueError("tts.styleMap はオブジェクトにしてください")
+    entries = []
+    for label, styles in value.items():
+        if not isinstance(label, str) or not isinstance(styles, list) or not all(isinstance(style, str) for style in styles):
+            raise ValueError("tts.styleMap はラベルとスタイル名の配列にしてください")
+        if styles:
+            entries.append(f"{label}={','.join(styles)}")
+    return ";".join(entries)
+
+
+def intonation_map(value: object) -> str:
+    if not isinstance(value, dict):
+        raise ValueError("tts.intonationMap はオブジェクトにしてください")
+    entries = []
+    for style, scale in value.items():
+        if not isinstance(style, str) or not isinstance(scale, (int, float)):
+            raise ValueError("tts.intonationMap はスタイル名と数値の組にしてください")
+        entries.append(f"{style}={scale}")
+    return ";".join(entries)
+
+
+def render_shell(profile_path: Path, profile: dict) -> str:
+    values = {"TTS_CHARACTER_SHEET": str(profile_path.expanduser().resolve())}
+    tts = profile.get("tts", {})
+    if not isinstance(tts, dict):
+        raise ValueError("tts は JSON オブジェクトにしてください")
+    if "speaker" in tts:
+        values["AIVIS_SPEAKER"] = str(tts["speaker"])
+    if "styleMap" in tts:
+        values["AIVIS_STYLE_MAP"] = style_map(tts["styleMap"])
+    if "intonationMap" in tts:
+        values["AIVIS_INTONATION_MAP"] = intonation_map(tts["intonationMap"])
+    if "tempoDynamics" in tts:
+        value = tts["tempoDynamics"]
+        if not isinstance(value, (int, float)):
+            raise ValueError("tts.tempoDynamics は数値にしてください")
+        values["AIVIS_TEMPO_DYNAMICS"] = str(value)
+    exports = "".join(f"export {key}={shlex.quote(value)}\n" for key, value in values.items())
+    return "unset AIVIS_SPEAKER AIVIS_STYLE_MAP AIVIS_INTONATION_MAP AIVIS_TEMPO_DYNAMICS\n" + exports
+
+
+def resolve_profile(name: str) -> Path:
+    explicit_path = Path(name).expanduser()
+    if explicit_path.suffix.lower() == ".json" and explicit_path.is_file():
+        return explicit_path.resolve()
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        raise ValueError("プロファイル名は英小文字・数字・ハイフンにしてください")
+    path = Path.home() / "dotfiles" / "tts" / f"{name}.json"
+    if not path.is_file():
+        raise ValueError(f"発話プロファイルが見つかりません: {name}")
+    return path
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    try:
+        markdown = bool(args and args[0] == "markdown")
+        if markdown:
+            args = args[1:]
+        if len(args) != 1:
+            raise ValueError("使い方: tts-profile <profile> | tts-profile markdown <profile>")
+        path = resolve_profile(args[0])
+        profile = read_profile(path)
+        output = speech_rules(profile) if markdown else render_shell(path, profile)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    sys.stdout.write(output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

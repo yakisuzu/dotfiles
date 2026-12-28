@@ -55,6 +55,5 @@ fi
 # export TTS_ENGINE=           # aivis | voicevox | say (空なら say)
 # export TTS_MODEL=            # wrap層LLM: backend[:model] (例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / none)
 # export TTS_LOG_FILE=         # ログ出力先 (未指定時は出力なし)
-# 音声報告の話者は1つだけ読み込む。切り替えるときはファイル名を変更する。
-source "$HOME/dotfiles/tts/sara.sh"  # marona.sh / sara.sh
+eval "$("$HOME/dotfiles/bin/tts-profile" sara)"
 # export VOICEVOX_SPEAKER=     # voicevox 話者ID (空なら 1)

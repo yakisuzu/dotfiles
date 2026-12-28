@@ -22,7 +22,7 @@ Environment variables:
                        例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / gemini-flash-lite-latest / none
                        (空なら codex、gemini-* は Gemini API、それ以外のモデル名は codex 扱い)
   GEMINI_API_KEY       Gemini API の認証キー
-  TTS_CHARACTER_SHEET  共通ルールに追加するキャラシートのパス (未指定・空なら共通ルールのみ)
+  TTS_CHARACTER_SHEET  共通ルールに追加する Markdown キャラシートまたは JSON プロファイル
   TTS_LOG_FILE         デバッグログの出力先 (未指定時は出力なし)
   AIVIS_STYLE_MAP      label別スタイル候補 (例: "info=A,B;confirm=A,C;important=D;error=E")
 """
@@ -141,15 +141,28 @@ def parse_tts_model(spec: str | None) -> tuple[str, str]:
     return "codex", raw
 
 
+def render_character_sheet(sheet_path: Path) -> str:
+    if sheet_path.suffix.lower() == ".json":
+        renderer = Path(__file__).resolve().with_name("tts-profile")
+        return subprocess.check_output(
+            [str(renderer), "markdown", str(sheet_path)],
+            text=True,
+            timeout=5,
+            stdin=subprocess.DEVNULL,
+        )
+    return sheet_path.read_text(encoding="utf-8")
+
+
 def load_speech_rules(cli_path: str | None) -> str:
-    rules_path = Path(__file__).resolve().parent.parent / "tts" / "aivis-base.md"
-    rules = rules_path.read_text(encoding="utf-8").strip()
+    rules_path = Path(__file__).resolve().parent.parent / "tts" / "aivis-base.json"
+    rules = render_character_sheet(rules_path).strip()
     character_path = cli_path or get_env_str("TTS_CHARACTER_SHEET")
     if character_path:
         sheet_path = Path(os.path.expanduser(character_path))
         if not sheet_path.is_file():
             raise RuntimeError(f"キャラシートが見つかりません: {sheet_path}")
-        rules += "\n\n" + sheet_path.read_text(encoding="utf-8").strip()
+        character_rules = render_character_sheet(sheet_path)
+        rules += "\n\n" + character_rules.strip()
     return rules
 
 
@@ -496,6 +509,25 @@ def run_wrap_gemini(model: str, prompt: str, schema: dict) -> str:
     return "".join(part.get("text", "") for part in parts if not part.get("thought"))
 
 
+def resolve_latest_astra_model() -> str:
+    raw = subprocess.check_output(
+        ["codex", "debug", "models"],
+        text=True,
+        timeout=10,
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    choices = {}
+    for item in json.loads(raw)["models"]:
+        slug = item.get("slug", "")
+        match = re.fullmatch(r"gpt-(\d+(?:\.\d+)*)-astra", slug)
+        if match and item.get("visibility") == "list" and item.get("supported_in_api") is True:
+            choices[tuple(map(int, match[1].split(".")))] = slug
+    if not choices:
+        raise ValueError("no available Astra model")
+    return choices[max(choices)]
+
+
 WRAP_BACKENDS = {
     "codex": run_wrap_codex,
     "claude": run_wrap_claude,
@@ -518,10 +550,7 @@ def run_wrap_llm(
         return extract_report(run_wrap_gemini(model, prompt, schema), labels, style_map)
 
     if backend == "codex" and model == "astra":
-        model = subprocess.check_output(
-            [str(Path(__file__).resolve().with_name("codex-latest-astra"))],
-            text=True, timeout=13, stdin=subprocess.DEVNULL,
-        ).strip()
+        model = resolve_latest_astra_model()
     runner = WRAP_BACKENDS.get(backend)
     if runner is None:
         supported = ", ".join([*WRAP_BACKENDS.keys(), "gemini", "none"])
@@ -628,7 +657,7 @@ def main() -> int:
         "--model",
         help="wrap層LLM指定: backend[:model] 形式 (例: codex / codex:gpt-6-luna / claude:haiku / agy:flash / gemini-flash-lite-latest / none)",
     )
-    parser.add_argument("--character", help="共通ルールに追加するキャラシートのパス (環境変数より優先)")
+    parser.add_argument("--character", help="共通ルールに追加する Markdown キャラシートまたは JSON プロファイル (環境変数より優先)")
     parser.add_argument("--literal", action="store_true", help="変換せず入力テキストをそのまま読み上げます")
     parser.add_argument("--dry-run", action="store_true", help="TTSを再生せず変換後テキストを標準出力に表示")
     args = parser.parse_args()
