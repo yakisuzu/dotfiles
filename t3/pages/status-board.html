@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>PR とルーチンの状況</title>
-<meta name="claude:search" content="自分の ready の PR と定期ルーチンの状況を 1 か所で見る一覧。PR はマージ候補 (見なくてよい理由のジャンルごと)・マージ前に確認・見て判断・他者レビュー待ちに分かれ、確認の済みを付けられる。見なくてよい変更のルール案も並ぶ。もう 1 つのタブにルーチンの最新の実行結果と最終報告が並ぶ。受信箱、ダッシュボード。">
+<meta name="claude:search" content="自分の ready の PR と定期ルーチンの状況を 1 か所で見る一覧。PR は、止める理由が無い自動候補・決めることがある要レビュー・マージ前に動かす要確認・今は進められない待ちの 4 つに分かれ、判定が違うときはその場で直せる。判定の基準と実績、ルーチンの最新の実行結果も見られる。受信箱、ダッシュボード。">
 <style>
-/* Layout: 上に件数の帯、タブで PR とルーチン。PR は「次にすること」の順に区分し、その中を repo でまとめる */
+/* Layout: タブで PR・判定の基準・ルーチン。PR は 4 つの区分から 1 つを選んで見る。行は 1 件 2 行で、開くと確認と判定の操作が出る */
 :root{--bg:#f6f7f8;--surface:#fff;--fg:#1c2127;--muted:#5d6872;--line:#dde1e5;--accent:#2457c5;
 --bad:#b3261e;--bad-bg:#fbe9e7;--warn:#8a5a00;--warn-bg:#fff2d6;--ok:#1d6b3a;--ok-bg:#e3f3e8;--none:#5d6872;--none-bg:#eceff1;
 --font:"Hiragino Sans","Noto Sans JP",system-ui,sans-serif;--mono:ui-monospace,"SF Mono",Menlo,monospace}
@@ -39,18 +39,34 @@ button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var
 details summary{cursor:pointer;color:var(--muted);font-size:13px}
 details pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;font:inherit;font-size:13px;max-height:420px;overflow:auto}
 details>.list{margin-top:8px}
+.lanes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.lane{text-align:left;background:var(--surface);color:var(--fg);border:1px solid var(--line);border-top:3px solid var(--line);border-radius:6px;padding:8px 12px;cursor:pointer;display:flex;flex-direction:column;min-width:0}
+.lane:hover{border-color:var(--accent)}.lane b{font-size:22px;line-height:1.3;font-variant-numeric:tabular-nums}.lane .ln{font-weight:600}
+.lane.k-auto{border-top-color:var(--ok)}.lane.k-review{border-top-color:var(--bad)}.lane.k-check{border-top-color:var(--warn)}
+.lane[aria-pressed="true"]{outline:2px solid var(--accent);outline-offset:-1px}
+.grp{background:var(--surface);border:1px solid var(--line);border-radius:6px;min-width:0}
+.pr{border-top:1px solid var(--line);min-width:0;overflow-wrap:anywhere}.pr:first-child{border-top:0}
+.pr>summary{list-style:none;padding:9px 14px;color:var(--fg);font-size:14px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px}.pr>summary::-webkit-details-marker{display:none}
+.pr>summary:hover{background:var(--bg)}.pr .say{grid-column:1/-1}.pr .meta{white-space:nowrap}
+.pr .tt{color:var(--muted);font-size:12px}.pr .tt a{font-family:var(--mono)}
+.pr .in{padding:2px 14px 12px;display:flex;flex-direction:column;gap:8px}
+.act{display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--line);padding-top:8px}
+.act input{flex:1 1 260px;min-width:0;font:inherit;font-size:13px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:4px 10px}
+.act input:focus-visible{outline:2px solid var(--accent)}
+@media (max-width:620px){.lanes{grid-template-columns:repeat(2,minmax(0,1fr))}.pr>summary{grid-template-columns:minmax(0,1fr)}}
 </style></head><body>
 <main>
   <div class="head"><h1>PR とルーチンの状況</h1><div class="sub" id="updated">読み込み中…</div></div>
-  <nav class="tabs" aria-label="表示の切り替え"><a href="#prs" id="tab-prs">PR</a><a href="#routines" id="tab-routines">ルーチン</a></nav>
+  <nav class="tabs" aria-label="表示の切り替え"><a href="#prs" id="tab-prs">PR</a><a href="#rules" id="tab-rules">判定の基準</a><a href="#routines" id="tab-routines">ルーチン</a></nav>
   <div class="sub alert" id="err" role="status" hidden></div>
   <div class="view" id="v-prs"></div>
+  <div class="view" id="v-rules" hidden></div>
   <div class="view" id="v-routines" hidden></div>
 </main>
 <script>
 (function(){
 var $=function(i){return document.getElementById(i)};
-var S={board:null,routines:[],meta:null,done:{},repo:"",cat:"すべて",loaded:false},db=null;
+var S={board:null,routines:[],meta:null,done:{},fb:{},repo:"",lane:"auto",open:{},form:null,text:"",cat:"すべて",loaded:false},db=null;
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
 function add(p){for(var i=1;i<arguments.length;i++)if(arguments[i])p.appendChild(arguments[i]);return p}
 function fmt(s){var d=new Date(s||NaN);return isNaN(d)?"-":d.toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}
@@ -59,57 +75,95 @@ function link(x,u,c){var ok=typeof u==="string"&&u.indexOf("https://")===0,e=el(
 function fail(m){$("err").textContent=m;$("err").hidden=!m}
 function btn(x,on,f){var b=el("button","btn",x);b.type="button";if(on!=null)b.setAttribute("aria-pressed",String(!!on));b.onclick=function(){b.disabled=true;Promise.resolve(f()).catch(function(){fail("保存できませんでした。開き直してからもう一度押してください。")}).then(function(){b.disabled=false})};return b}
 // --- PR
-var CATS=[["before","マージ前に確認","失敗すると動線が止まる確認が残っている"],["look","見て判断","中身を見てマージを決める。残る確認はマージ後でよい"],["review","他者レビュー待ち","承認がないとマージできない"],["first","前提待ち","先に入れる PR や issue がある"],["judging","判断待ち","次の更新で分類する"],["blocked","まだマージできない","理由が無くなると上に移る"]];
+var LANES=[["auto","自動候補","止める理由が無い"],["review","要レビュー","決めることがある"],["check","要確認","マージ前に動かして確かめる"],["wait","待ち","今は進められない"]];
+var WAIT=[["approval","他の人の承認待ち","承認がないとマージできない"],["first","前提待ち","先に入れる PR や issue がある"],["blocked","CI・conflict・指摘が残っている","片付くと自動で移る"],["judging","判定待ち","次の更新で分類する"]];
 var WHO={claude:"Claude が画面で確認",human:"人が確認",observe:"反映後にログを見る"};
 function key(p,c){return p.id+"_"+String(c.id).replace(/[^\w-]/g,"-")}
 function isDone(p,c){return !!S.done[key(p,c)]}
-function cat(p){if(p.cat==="before"&&p.checks.filter(function(c){return c.when==="before"}).every(function(c){return isDone(p,c)}))return p.merge==="auto"?"auto":"look";return p.cat}
-// マージ候補は、見なくてよい理由 (ジャンル) ごとに 1 区分にする。ジャンルの定義は一覧のデータが持つ
-function genre(p){return p.condition}
-function sections(){return (S.board.genres||[]).map(function(x){return ["auto","マージ候補："+x.name,x.note,x.name]}).concat(CATS)}
-// ルール案は読むだけ。採否は session で伝え、採用したものを claude-pr-board に commit する
-function drawRules(v,all){
-  var rs=S.board.proposals||[];if(!rs.length)return;
-  var s=el("section","sec"),h=el("h2");add(h,el("span",null,"ルール案"),el("span","n",String(rs.length)),el("span","sub","見ずにマージしてよい変更の型。採否は Claude の session に伝える"));add(s,h);
-  rs.forEach(function(x,i){var r=el("div","row"),l=el("div");add(r,el("div","t",(i+1)+". "+x.name),el("div",null,x.rule),el("div","sub","見逃しうること: "+x.risk));
-    add(l,el("span","sub","当てはまる PR: "));x.prs.map(function(id){return all.find(function(p){return p.id===id})}).filter(Boolean).forEach(function(p,j){if(j)add(l,document.createTextNode("、"));var a=link(p.repo+"#"+p.number,p.url);a.title=p.title;add(l,a)});add(r,l);add(s,r)});
-  add(v,s)}
+function before(p){return p.checks.filter(function(c){return c.when==="before"})}
+// ページで付けた判断と確認済みは、次の更新を待たずに区分へ反映する
+function lane(p){var f=S.fb[p.id];if(p.cat==="wait")return "wait";if(f&&f.want==="stop")return "review";if(p.stops.length&&!(f&&f.want==="auto"))return "review";return before(p).every(function(c){return isDone(p,c)})?"auto":"check"}
+function stops(p){var f=S.fb[p.id];if(f&&f.want==="stop"&&!p.stops.some(function(x){return x.why===f.note}))return [{rule:"human",why:f.note||"人が止めた"}].concat(p.stops);return p.stops}
+function rule(k){return (S.board.rules||[]).find(function(x){return x.key===k})||{key:k,name:k,rule:""}}
 function check(p,c,showWhen){
   var d=isDone(p,c),r=el("div","chk"+(d?" done":"")),l=el("div");
   add(l,el("div","w",c.text),el("div","sub",[c.id,showWhen&&c.when?(c.when==="before"?"マージ前":"マージ後"):"",WHO[c.who]||"",c.risk].filter(Boolean).join(" · ")));
   add(r,l);
   if(db)add(r,btn(d?"確認済みを取り消す":"確認した",null,function(){var x=db.collection("done").doc(key(p,c));return d?x.delete():x.set({pr:p.id,check:c.id,at:new Date().toISOString()})}));
   return r}
-function prRow(p,k){
-  var r=el("div","row k-"+k),top=el("div","rtop"),w=days(p.since);
-  add(top,link("#"+p.number,p.url),link(p.title,p.url,"t"));
-  add(top,el("span","sub","ready から "+w+" 日 · "+p.lines+" 行"+(p.task?" · "+p.task.id:"")),p.report_url?link("評価報告",p.report_url,"sub"):null,p.approved?el("span","pill p-ok","承認済み"):null);
-  add(r,top);
-  if((p.first||[]).length){var fr=el("div");add(fr,el("span","sub","先に: "));p.first.forEach(function(x,i){if(i)add(fr,document.createTextNode("、"));add(fr,link(x.text,x.url))});add(r,fr)}
-  if(p.why.length)add(r,el("div","sub",p.why.join("、")));
-  if(p.reason)add(r,el("div",null,p.reason));
-  var before=p.checks.filter(function(c){return c.when==="before"}),after=p.checks.filter(function(c){return c.when!=="before"});
-  before.forEach(function(c){add(r,check(p,c,k!=="before"))});
-  if(after.length){var d=el("details");add(d,el("summary",null,"マージ後に確認 "+after.length+" 件"));var li=el("div","list");after.forEach(function(c){add(li,check(p,c,false))});add(d,li);add(r,d)}
-  return r}
-function byRepo(box,items,row){var g={};items.forEach(function(p){(g[p.repo]=g[p.repo]||[]).push(p)});Object.keys(g).sort(function(a,b){return g[b].length-g[a].length||a.localeCompare(b)}).forEach(function(k){add(box,el("h3",null,k+" "+g[k].length));g[k].forEach(function(p){add(box,row(p))})})}
+// 判定が違うとき、その場で直す。書いた理由は基準の見直しに使われる
+function judge(p,k){
+  var a=el("div","act"),f=S.fb[p.id],want=k==="review"?"auto":"stop",label=want==="stop"?"止めるべき":"自動でよい";
+  if(!db)return null;
+  if(f){add(a,el("span",null,"あなたの判断: "+(f.want==="stop"?"止めるべき":"自動でよい")+(f.note?"。"+f.note:"")),btn("取り消す",null,function(){return db.collection("feedback").doc(p.id).delete()}));return a}
+  if(S.form!==p.id){add(a,el("span","sub",want==="stop"?"人が見るべき PR なら":"見なくてよい PR なら"),btn(label,null,function(){S.form=p.id;S.text="";draw();var i=document.querySelector(".act input");if(i)i.focus()}));return a}
+  var i=el("input");i.type="text";i.maxLength=300;i.value=S.text;i.setAttribute("aria-label","理由");i.placeholder=want==="stop"?"どこを見て止めるか (基準の見直しに使います)":"なぜ見なくてよいか (基準の見直しに使います)";
+  var send=function(){if(!i.value.trim()){i.focus();return}return db.collection("feedback").doc(p.id).set({pr:p.id,want:want,note:i.value.trim(),at:new Date().toISOString()}).then(function(){S.form=null;S.text="";draw()})};
+  i.oninput=function(){S.text=i.value};i.onkeydown=function(e){if(e.key==="Enter"&&!e.isComposing)Promise.resolve(send()).catch(function(){fail("保存できませんでした。開き直してからもう一度押してください。")})};
+  add(a,i,btn(label+"として記録",null,send),btn("やめる",null,function(){S.form=null;draw()}));return a}
+function prRow(p,k,skip){
+  var d=el("details","pr"),s=el("summary"),st=stops(p),main=skip&&st.find(function(x){return x.rule===skip}),b=before(p),after=p.checks.filter(function(c){return c.when!=="before"});
+  d.open=!!S.open[p.id];d.ontoggle=function(){S.open[p.id]=d.open};
+  // 1 行目は人が知りたいこと (決めること・変わること)、2 行目に PR の名前
+  var say=k==="wait"?((p.first||[]).length||p.why.length?[(p.first||[]).length?"先に "+p.first.map(function(x){return x.text}).join("、"):"",p.why.join("、")].filter(Boolean).join("。"):p.reason||p.title):k==="check"?b.filter(function(c){return !isDone(p,c)}).map(function(c){return c.text}).join(" / "):k==="review"&&main?main.why:p.reason||p.title;
+  if(main&&(main.rule==="ddl"||main.rule==="api")&&p.reason)say=p.reason;
+  add(s,el("span","t",say));
+  var m=el("span","meta sub",p.lines+" 行 · "+days(p.since)+" 日");add(s,m);
+  var t=el("span","tt say");add(t,link(p.repo+"#"+p.number,p.url),document.createTextNode(" "+p.title+" "));
+  st.filter(function(x){return x.rule!==skip}).forEach(function(x){add(t,el("span","pill"+(k==="wait"?"":" p-bad"),rule(x.rule).name),document.createTextNode(" "))});
+  if(k==="review"&&b.length)add(t,el("span","pill p-warn","マージ前の確認 "+b.length));
+  if(p.approved)add(t,el("span","pill p-ok","承認済み"));
+  if(S.fb[p.id])add(t,document.createTextNode(" "),el("span","pill p-run","判断を記録済み"));
+  add(s,t);add(d,s);
+  if(!d.open){d.addEventListener("toggle",function f(){d.removeEventListener("toggle",f);if(d.open&&d.children.length<2)add(d,body())})}else add(d,body());
+  function body(){
+    var n=el("div","in"),l=el("div","sub");
+    if(p.reason&&p.reason!==say)add(n,el("div",null,p.reason));
+    st.forEach(function(x){if(x.why!==say&&x.why!==p.reason)add(n,el("div",null,rule(x.rule).name+": "+x.why))});
+    if((p.first||[]).length){var fr=el("div");add(fr,el("span","sub","先に: "));p.first.forEach(function(x,i){if(i)add(fr,document.createTextNode("、"));add(fr,link(x.text,x.url))});add(n,fr)}
+    (p.cleared||[]).forEach(function(c){add(n,el("div","q","合図「"+c.name+"」を見て、止めなかった理由: "+c.why))});
+    if(p.ok)add(n,el("div","q","了承済み: "+p.ok));
+    b.forEach(function(c){add(n,check(p,c,k!=="check"))});
+    after.forEach(function(c){add(n,check(p,c,true))});
+    add(l,link("PR を開く",p.url),p.report_url?document.createTextNode(" · "):null,p.report_url?link("評価報告",p.report_url):null,p.task?document.createTextNode(" · "+p.task):null);add(n,l);
+    if(k!=="wait")add(n,judge(p,k));return n}
+  return d}
+function group(v,name,note,its,row){if(!its.length)return;var s=el("section","sec"),h=el("h2"),g=el("div","grp");add(h,el("span",null,name),el("span","n",String(its.length)),el("span","sub",note));its.forEach(function(p){add(g,row(p))});add(s,h,g);add(v,s)}
 function drawPrs(){
   var v=$("v-prs");v.textContent="";
   if(!S.board){add(v,el("div","empty",S.loaded?"PR の一覧はまだありません。次の更新で表示されます。":"読み込み中…"));return}
-  var all=S.board.items||[],repos={};all.forEach(function(p){repos[p.repo]=(repos[p.repo]||0)+1});
+  var all=S.board.items||[],repos={},on=function(p){return !S.repo||p.repo===S.repo},its=all.filter(on),bar=el("div","lanes");
+  LANES.forEach(function(x){var b=el("button","lane k-"+x[0]);b.type="button";b.setAttribute("aria-pressed",String(S.lane===x[0]));add(b,el("span","ln",x[1]),el("b",null,String(its.filter(function(p){return lane(p)===x[0]}).length)),el("span","sub",x[2]));b.onclick=function(){S.lane=x[0];S.form=null;draw()};add(bar,b)});add(v,bar);
+  all.forEach(function(p){repos[p.repo]=(repos[p.repo]||0)+1});
   var fl=el("div","filters");add(fl,btn("すべて "+all.length,!S.repo,function(){S.repo="";draw()}));
   Object.keys(repos).sort(function(a,b){return repos[b]-repos[a]}).forEach(function(n){add(fl,btn(n+" "+repos[n],S.repo===n,function(){S.repo=n;draw()}))});add(v,fl);
-  var on=function(p){return !S.repo||p.repo===S.repo},old=function(a,b){return Date.parse(a.since)-Date.parse(b.since)};
-  drawRules(v,all);
-  sections().forEach(function(c){
-    var its=all.filter(function(p){return on(p)&&cat(p)===c[0]&&(!c[3]||genre(p)===c[3])}).sort(old);if(!its.length)return;
-    var s=el("section","sec"),h=el("h2");add(h,el("span",null,c[1]),el("span","n",String(its.length)),el("span","sub",c[2]));add(s,h);
-    byRepo(s,its,function(p){return prRow(p,c[0])});add(v,s)});
-  if(!all.filter(on).length)add(v,el("div","empty","ready の PR はありません。"));
+  var k=S.lane,small=function(a,b){return a.lines-b.lines},old=function(a,b){return Date.parse(a.since)-Date.parse(b.since)},L=its.filter(function(p){return lane(p)===k});
+  var row=function(p){return prRow(p,k)};
+  if(k==="auto"){
+    group(v,"動きは変わらない","小さいものから",L.filter(function(p){return p.same}).sort(small),row);
+    group(v,"動きが少し変わる","知っておくことを 1 行目に出す",L.filter(function(p){return !p.same}).sort(small),row)}
+  if(k==="review")(S.board.rules||[]).forEach(function(r){group(v,r.name,r.fixed?"":"試し中の基準",L.filter(function(p){return stops(p)[0].rule===r.key}).sort(old),function(p){return prRow(p,k,r.key)})});
+  if(k==="check")group(v,"マージ前に確かめる","失敗すると主要な動線が止まる",L.sort(old),row);
+  if(k==="wait")WAIT.forEach(function(w){group(v,w[1],w[2],L.filter(function(p){return p.wait===w[0]}).sort(old),row)});
+  if(!L.length)add(v,el("div","empty","この区分の PR はありません。"));
+  if(k!=="check")return;
   var rel=(S.board.released||[]).filter(on).map(function(p){return Object.assign({},p,{left:p.checks.filter(function(c){return !isDone(p,c)})})}).filter(function(p){return p.left.length});
-  if(rel.length){var s=el("section","sec"),h=el("h2");add(h,el("span",null,"リリース前の確認"),el("span","n",String(rel.length)),el("span","sub","マージ済みの PR に残っている確認"));add(s,h);
-    byRepo(s,rel,function(p){var r=el("div","row"),t=el("div","rtop");add(t,link("#"+p.number,p.url),link(p.title,p.url,"t"),el("span","sub","merge "+fmt(p.merged_at)));add(r,t);p.left.forEach(function(c){add(r,check(p,c,true))});return r});add(v,s)}
-}
+  group(v,"マージ済みで、リリース前に確かめる","",rel,function(p){var d=el("details","pr"),s=el("summary"),n=el("div","in"),t=el("span","tt say");d.open=!!S.open["r"+p.id];d.ontoggle=function(){S.open["r"+p.id]=d.open};
+    add(t,link(p.repo+"#"+p.number,p.url),document.createTextNode(" "+p.title));add(s,el("span","t",p.left.map(function(c){return c.text}).join(" / ")),el("span","meta sub","merge "+fmt(p.merged_at)),t);p.left.forEach(function(c){add(n,check(p,c,true))});add(d,s,n);return d})}
+// --- 判定の基準。読むだけ。採否は session で伝え、採用したものを claude-pr-board に commit する
+function drawRulesTab(){
+  var v=$("v-rules");v.textContent="";var b=S.board;if(!b||!b.rules){add(v,el("div","empty",S.loaded?"基準はまだありません。次の更新で表示されます。":"読み込み中…"));return}
+  var sc=b.score||{auto:{},rule:{}},all=b.items||[],a=sc.auto,top=el("div","row");
+  add(top,el("div",null,"どの基準にも当たらない PR は自動候補になる。違うと思った PR には、その PR の行で「止めるべき」「自動でよい」を付けると、見直し案の材料になる。"),
+    el("div","sub","自動候補の実績 (直近 60 日): merge "+(a.merged||0)+" 件 · merge せずに閉じた "+(a.closed||0)+" 件 · 人が止めた "+(a.stopped||0)+" 件"));add(v,top);
+  if((b.proposals||[]).length){var s=el("section","sec"),h=el("h2");add(h,el("span",null,"見直し案"),el("span","n",String(b.proposals.length)),el("span","sub","採否は Claude の session に伝える"));add(s,h);
+    b.proposals.forEach(function(x){var r=el("div","row"),t=el("div","rtop");add(t,el("span","pill "+(x.action==="add"?"p-bad":"p-ok"),x.action==="add"?"止める":"ゆるめる"),el("span","t",x.name));add(r,t,el("div",null,x.rule),el("div","sub","見逃しうること: "+x.risk+" · もと: "+x.prs.join("、")));add(s,r)});add(v,s)}
+  var s2=el("section","sec"),h2=el("h2");add(h2,el("span",null,"止める理由"),el("span","sub","上にあるほど優先"));add(s2,h2);
+  b.rules.forEach(function(x){if(x.key==="human"&&!x.examples.length)return;var r=el("div","row"),t=el("div","rtop"),n=all.filter(function(p){return p.cat!=="wait"&&p.stops.some(function(y){return y.rule===x.key})}).length,q=sc.rule[x.key];
+    add(t,el("span","t",x.name),el("span","pill"+(x.fixed?"":" p-warn"),x.fixed?"決定":"試し中"),el("span","sub",({"確定":"差分から機械で決まる","合図":"機械が拾い、Claude が見極める","判断":"Claude が差分を読んで決める","人":"人が付ける"})[x.by]+" · 今 "+n+" 件"+(q?" · 中身を変えずに merge "+q.same+" 件、直して merge "+q.changed+" 件":"")));
+    add(r,t,el("div",null,x.rule));if(x.signals.length)add(r,el("div","sub","拾う合図: "+x.signals.join("、")));
+    x.examples.forEach(function(e){add(r,el("div","q","差し戻した例: "+e.id+"。"+e.note))});add(s2,r)});add(v,s2);
+  var s3=el("section","sec"),h3=el("h2"),u=el("div","row");add(h3,el("span",null,"これだけなら止めない"));(b.pass||[]).forEach(function(x){add(u,el("div",null,"・"+x))});add(s3,h3,u);add(v,s3)}
 // --- ルーチン
 var RC=["すべて","失敗","確認待機","成功","実行中"],RP={"失敗":"p-bad","確認待機":"p-warn","成功":"p-ok","実行中":"p-run"};
 function bad(r){return r.last_category==="失敗"||r.last_category==="確認待機"||!!r.anomaly}
@@ -125,11 +179,14 @@ function drawRoutines(){
     var p=r.final_report||"";if(p){var d=el("details");add(d,el("summary",null,p.replace(/\s+/g," ").slice(0,110)+(p.length>110?"…":"")),el("pre",null,p));add(k,d)}else add(k,el("div","sub","最終報告はまだ取得していません"));
     add(ls,k)});add(v,ls)}
 function draw(){
-  var tab=location.hash==="#routines"?"routines":"prs",prob=S.routines.filter(bad).length,n=S.board?(S.board.items||[]).filter(function(p){return ["blocked","judging","first"].indexOf(cat(p))<0}).length:0;
-  ["prs","routines"].forEach(function(k){$("v-"+k).hidden=k!==tab;if(k===tab)$("tab-"+k).setAttribute("aria-current","page");else $("tab-"+k).removeAttribute("aria-current")});
-  $("tab-prs").textContent="PR"+(S.board?" "+n:"");$("tab-routines").textContent="ルーチン"+(prob?" 問題 "+prob:"");
-  var at=tab==="prs"?S.board&&S.board.updated_at:S.meta&&S.meta.last_run_at;$("updated").textContent=at?"最終更新 "+fmt(at):S.loaded?"まだ更新されていません":"読み込み中…";
-  drawPrs();drawRoutines()}
+  var tab={"#routines":"routines","#rules":"rules"}[location.hash]||"prs",prob=S.routines.filter(bad).length,n=S.board?(S.board.items||[]).filter(function(p){return lane(p)!=="wait"}).length:0,pn=S.board?(S.board.proposals||[]).length:0;
+  ["prs","rules","routines"].forEach(function(k){$("v-"+k).hidden=k!==tab;if(k===tab)$("tab-"+k).setAttribute("aria-current","page");else $("tab-"+k).removeAttribute("aria-current")});
+  $("tab-prs").textContent="PR"+(S.board?" "+n:"");$("tab-rules").textContent="判定の基準"+(pn?" 案 "+pn:"");$("tab-routines").textContent="ルーチン"+(prob?" 問題 "+prob:"");
+  var at=tab!=="routines"?S.board&&S.board.updated_at:S.meta&&S.meta.last_run_at;$("updated").textContent=at?"最終更新 "+fmt(at):S.loaded?"まだ更新されていません":"読み込み中…";
+  // 描き直しで、入力中の欄からフォーカスを外さない
+  var f=document.activeElement&&document.activeElement.closest(".act input"),pos=f&&f.selectionStart;
+  drawPrs();drawRulesTab();drawRoutines();
+  if(f){var i=document.querySelector(".act input");if(i){i.focus();i.setSelectionRange(pos,pos)}}}
 addEventListener("hashchange",draw);draw();
 (async function(){
   try{db=await claude.use("db")}catch(e){}
@@ -137,7 +194,11 @@ addEventListener("hashchange",draw);draw();
   var bad=function(){fail("一部のデータを読み込めませんでした。開き直してください。")};
   var map=function(s){var o={};s.docs.forEach(function(d){o[d.id]=d.data()});return o};
   setTimeout(function(){S.loaded=true;draw()},10000);
-  db.doc("prs/board").onSnapshot(function(s){S.board=s.exists?s.data():null;S.loaded=true;draw()},bad);
+  // PR の一覧は 1 文書に収まらないので、prs/items-1.. に分かれている。board の parts の数だけつなぐ (書き込みの途中で足りない間は前の表示のまま)
+  db.collection("prs").onSnapshot(function(s){var o=map(s),b=o.board||null,items=[];
+    if(b&&b.parts){for(var i=1;i<=b.parts;i++){if(!o["items-"+i])return;items=items.concat(o["items-"+i].items)}b=Object.assign({},b,{items:items})}
+    if(b&&!b.rules)b=null;S.board=b;S.loaded=true;draw()},bad);
+  db.collection("feedback").onSnapshot(function(s){S.fb=map(s);draw()},bad);
   db.collection("done").onSnapshot(function(s){S.done=map(s);draw()},bad);
   db.collection("routines").onSnapshot(function(s){S.routines=s.docs.map(function(d){return Object.assign({},d.data(),{id:d.id})});draw()},bad);
   db.doc("meta/state").onSnapshot(function(s){S.meta=s.exists?s.data():null;draw()},bad);

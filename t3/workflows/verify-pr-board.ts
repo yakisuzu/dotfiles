@@ -1,21 +1,23 @@
 // 確かめる (PR 一覧): 自分の ready の PR を「次にすること」で分けてページに出し、新しく動けるようになったものを通知する
-// 集める・分ける・知らせる相手を選ぶのは `claude-pr-board`。LLM の agent が決めるのは「見なくてもマージしてよさそうか」「残る確認はマージ前か後か」「先に merge すべき PR」だけで、変化が無い回は agent を起動しない
+// 集める・分ける・知らせる相手を選ぶのは `claude-pr-board`。LLM の agent が決めるのは「止める理由に当たるか」「残る確認はマージ前か後か」「先に merge すべき PR」だけで、変化が無い回は agent を起動しない
 // ページの中身は t3/pages/status-board.html。検索条件と、結果を置くページは git 外の設定 (local.json の prBoard) から読む
 import { bankaiOn, cli, MODEL, workHours } from "./_lib.ts";
 
 const Config = Schema.Struct({ project: Schema.String, artifact: Schema.String });
 const Plan = Schema.Struct({ changed: Schema.Boolean, judge: Schema.Number, text: Schema.String });
 
-// 判断の基準。「見なくてよい型」と「マージ候補にしないもの」は claude-pr-board の GENRES / NEVER に置き、人が認めたものを commit で足していく
+// 止める理由と止めない理由は claude-pr-board の STOPS / PASS に置き、人が認めたものを commit で足していく
 const criteria = `
-### merge: 人が見なくてもマージしてよさそうか
-auto にするのは、todo の先頭にある「マージ候補のジャンル」に当てはまり、「マージ候補にしないもの」に当たらないものだけ。ジャンル名がそのまま、見なくてよい理由としてページに出る。
-行数やパスでは決めない。差分と評価報告を読み、「作者が中身を見直さずにマージしても困らないか」で判断する。
-- プロダクトコードを変えない PR (テスト・文書・開発用の道具だけ) は、線引きや書き方の好みが残っていても refactor にし、それは reason に書く。ただし、CI や自動化が今より多くのことを勝手にするようになる変更は look
-- refactor・unused に当てはまる PR は、残る論点が issue の閉じ方・対象外にした範囲・後続の進め方だけなら look にしない。論点は reason に書く
-- 困るもの: 直しにくい失敗 (データ・請求・認証・外との契約) / 使い方が変わって利用者や運用が戸惑う変更 / 作者が決めていない仕様が入っている変更 / PR 本文に人への確認事項が残っている
-- 迷ったら look。ジャンルに無理に寄せない (例: エラー応答の修正でも、成功していたリクエストの結果が変わるなら look)。2 つに当てはまるときは todo で上にあるほう
-- 自動ではマージしない。auto は提案で、マージは人がする
+### stops: 人が見るべき理由
+基本は自動でマージしてよいとみなす。todo の先頭にある「止める理由」に当たるときだけ、その理由を stops に入れる。
+- 差分と評価報告を読んで決める。行数・パス・題名だけで決めない。「なんとなく不安」「大きい」は理由にならない
+- 「止める理由にしないもの」だけの論点は、stops に入れずに reason に書く (人が知っておけばよいこと)
+- 「合図」がある PR は、該当の行とその前後を読み、当たれば stops、当たらなければ cleared に入れて why にその根拠を書く。「人が差し戻した実例」と同じ作りなら止める
+- 止める理由に当たるか迷い、間違うと直しにくい (データ・お金・権限・外との約束) なら止める。それ以外で迷ったら止めない
+- 自動ではマージしない。自動候補は提案で、マージは人がする。候補の当たり外れを見て基準を直していく
+
+### same
+マージしても、利用者・運用・データから見た動きが今と同じなら true (テスト・文書・まだ呼ばれないコード・結果が同じ性能改善を含む)
 
 ### checks[].when: 残っている確認をマージ前とマージ後のどちらで行うか
 報告に書かれた期限は既定値なので写さない。確認しないままマージして、失敗していたら何が起きるかで決める。
@@ -38,16 +40,17 @@ const boardInstructions = (c: typeof Config.Type, judge: number) => `
 ${judge ? `
 ## 1. 判断する (${judge} 件)
 1. \`claude-pr-board todo\` で PR ごとの材料を読む。
-2. 材料だけで決められない PR は、報告の本文と差分 (gh pr view / gh pr diff) を読む。推測で auto にしない。
+2. 材料だけで決められない PR は、報告の本文と差分 (gh pr view / gh pr diff) を読む。件数が多いときは、10 件ごとに下の 3 で保存しながら進める (途中で止まっても、残りは次の回が続ける)。
 3. 結果を作業フォルダの verdict.json に JSON 配列で書き、\`claude-pr-board verdict verdict.json\` で保存する。エラーが出たら直して保存し直す。
-   1 件の形: {"id", "key" (材料の key をそのまま), "merge": "auto"|"look", "reason" (人が次の行動を決められる 1 文。60 字まで), "genre" (auto のときだけ。todo の先頭にあるジャンルのキー), "after": ["<org>/<repo>#N"], "checks": [{"id", "text" (何をどう確かめるか。40 字まで), "when": "before"|"after", "who": "claude"|"human"|"observe", "risk" (失敗したら何が起きるか。60 字まで)}]}
+   1 件の形: {"id", "key" (材料の key をそのまま), "same": true|false, "reason" (何が変わるか、知っておくことを 1 文で。60 字まで), "stops": [{"rule" (止める理由のキー), "why" (人が何を決めれば進むか。60 字まで)}], "cleared": [{"rule" (合図のキー), "why" (止めない根拠。60 字まで)}], "after": ["<org>/<repo>#N"], "checks": [{"id", "text" (何をどう確かめるか。40 字まで), "when": "before"|"after", "who": "claude"|"human"|"observe", "risk" (失敗したら何が起きるか。60 字まで)}]}
    checks には「残っている確認」を全件入れる。材料に確認が無く、評価報告も無い PR は、差分から要ると思う確認を自分で足してよい。
-4. もう一度 \`claude-pr-board todo\` を読み、末尾の「見て判断」の PR からルール案を探す。結果を rules.json に JSON 配列で書き、\`claude-pr-board propose rules.json\` で保存する (無ければ空配列)。人が採否を決め、採用したものだけが規則になる。
-   1 件の形: {"name" (変更の型の名前), "rule" (見なくてよい条件を 1 文で。何が変わらないかを含める), "risk" (この規則で見逃しうること), "prs": ["<id>"] (当てはまる PR。2 件以上)}
-   - 案にするのは、どの repo・どの機能にも通じる変更の型だけ。同じ機能・同じ画面・同じ issue だから、という束は案にしない。機能名・製品名を入れないと書けないものも案にしない
-   - 「マージ候補にしないもの」に当たる案、既にあるジャンルの言い換えは出さない。無理に探さず、多くて 3 件
+4. もう一度 \`claude-pr-board todo\` を読み、末尾の「基準の見直しの材料」と「人が差し戻した実例」から、基準の見直し案を探す。結果を rules.json に JSON 配列で書き、\`claude-pr-board propose rules.json\` で保存する (無ければ空配列)。人が採否を決め、採用したものだけが基準になる。
+   1 件の形: {"action": "add" (止める理由を足す)|"relax" (止めすぎの基準を狭める), "name" (変更の型の名前), "rule" (1 文で。差分のどこを見れば分かるかを含める), "risk" (この案で見逃す・止めすぎること), "prs": ["<id>"] (もとになった PR)}
+   - add は、人が止めた PR と、候補のまま merge されずに閉じた PR から作る。1 件からでもよい。relax は、中身を変えずに merge された PR や人が「自動でよい」とした PR が、同じ理由で 2 件以上あるときだけ
+   - どの repo・どの機能にも通じる変更の型で書く。今ある基準の言い換えは出さない。無理に探さず、多くて 3 件
 ${criteria}` : ""}
 ## ${judge ? 2 : 1}. ページに書く
+0. 人がページで付けた判断を取り込む: db_list で collection "feedback" を全件読み (nextCursor があれば続きも)、各文書の data を JSON 配列にして feedback.json に書き、\`claude-pr-board feedback feedback.json\` を実行する (0 件でも空配列で実行する)。
 1. \`claude-pr-board build\` を実行する。出力の files を、すべて 1 回の db_write_files で、それぞれの path に set する。version が null でなければ ifVersion に渡す。版が違うと断られたら db_get (as_file: true) で今の version だけを確かめて、やり直す。
 2. 書けたら \`claude-pr-board synced <path>=<結果の version> ...\` (書いた文書すべて) を実行する。
 3. その出力の msg が空でなければ、次を 1 回実行する: claude-task notify "PR 一覧" "<msg>" ${c.artifact}
@@ -62,7 +65,7 @@ ${criteria}` : ""}
 
 export const prBoard = T3.workflow(
   "確-PR 一覧",
-  { version: 9, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
+  { version: 10, payload: T3.Tick, triggers: [T3.every("30 minutes")], concurrency: 1 },
   () => Effect.gen(function* () {
     // 卍解中は夜や休日も PR が ready になり続けるので、止めない
     if (!workHours(10) && !(yield* bankaiOn())) return yield* T3.skip("平日 10〜23 時以外は動かさない (卍解中を除く)");
