@@ -211,6 +211,7 @@ struct Row: Identifiable, Decodable {
     var prio = 0            // 0 = なし
     var kind = ""
     var live = ""           // idle / waiting / busy / exited / ""
+    var state = ""          // claude-task の状態ラベル
     var sessionId = ""
     var locator: Locator?   // 移動先 (claude-task の locator)。nil = 移動できない
     var depth = 0           // epic の子は 1
@@ -225,7 +226,7 @@ struct Row: Identifiable, Decodable {
     var stuck: Bool { !taskId.isEmpty && locator == nil && !launchable && !live.isEmpty && live != "exited" }
 
     enum K: String, CodingKey {
-        case key, task, title, sub, priority, kind, live, depth, parent, launchable, open, prs, locator
+        case key, task, title, sub, priority, kind, live, state, depth, parent, launchable, open, prs, locator
         case sessionId = "session_id", hasKids = "has_kids", isLastKid = "last_kid"
     }
     init(from d: Decoder) throws {
@@ -233,7 +234,7 @@ struct Row: Identifiable, Decodable {
         func s(_ k: K) -> String { (try? c.decodeIfPresent(String.self, forKey: k)) ?? "" }
         func b(_ k: K) -> Bool { (try? c.decodeIfPresent(Bool.self, forKey: k)) ?? false }
         func i(_ k: K) -> Int { (try? c.decodeIfPresent(Int.self, forKey: k)) ?? 0 }
-        id = s(.key); taskId = s(.task); title = s(.title); sub = s(.sub); prio = i(.priority); kind = s(.kind); live = s(.live)
+        id = s(.key); taskId = s(.task); title = s(.title); sub = s(.sub); prio = i(.priority); kind = s(.kind); live = s(.live); state = s(.state)
         sessionId = s(.sessionId); depth = i(.depth); parentId = s(.parent)
         hasKids = b(.hasKids); isLastKid = b(.isLastKid); openByDefault = b(.open); launchable = b(.launchable)
         locator = try? c.decodeIfPresent(Locator.self, forKey: .locator)
@@ -388,6 +389,9 @@ struct BranchLine: Shape {
     }
 }
 
+/// 人の番の状態だけ色を付けて行に出す (nil = 出さない)
+func stateColor(_ state: String) -> Color? { ["ユーザー確認": .orange, "PR確認": .purple][state] }
+
 func prURL(_ pr: String) -> URL? {
     let p = pr.split(separator: "#")
     guard p.count == 2, Int(p[1]) != nil else { return nil }
@@ -420,6 +424,10 @@ struct RowView: View {
                     if row.prio > 0 {
                         Text(prioLabel(row.prio)).font(Font.caption2.monospaced()).padding(.horizontal, 5).padding(.vertical, 1)
                             .background(prioColor(row.prio).opacity(0.18)).foregroundColor(prioColor(row.prio)).cornerRadius(4)
+                    }
+                    if let c = stateColor(row.state) {
+                        Text(row.state).font(Font.caption2).padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(c.opacity(0.18)).foregroundColor(c).cornerRadius(4)
                     }
                 }
                 if !row.sub.isEmpty { Text(row.sub).font(Font.caption.monospaced()).foregroundColor(.secondary).lineLimit(1) }
@@ -461,7 +469,7 @@ private struct TaskSearchField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSSearchField {
         let field = NSSearchField()
-        field.placeholderString = "検索 (タイトル / session / repo / T-n / PR)"
+        field.placeholderString = "検索 (タイトル / session / repo / T-n / PR / 状態)"
         field.sendsSearchStringImmediately = true
         field.delegate = context.coordinator
         field.target = context.coordinator
@@ -496,7 +504,7 @@ struct ContentView: View {
     /// epic の子は epic が畳まれていると隠す。検索中は一致した行と、その子を持つ epic / 一致した epic の子を出す
     func filtered(_ s: TaskSection) -> [Row] {
         let q = model.query.lowercased()
-        func hit(_ r: Row) -> Bool { (r.title + r.sub + r.taskId + " " + r.prs.joined(separator: " ")).lowercased().contains(q) }
+        func hit(_ r: Row) -> Bool { (r.title + r.sub + r.taskId + " " + r.state + " " + r.prs.joined(separator: " ")).lowercased().contains(q) }
         if q.isEmpty {
             let epics = Dictionary(s.rows.filter { $0.kind == "epic" }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             return s.rows.filter { r in

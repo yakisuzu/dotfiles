@@ -21,7 +21,7 @@
 ## 3. 保存する状態と導出する状態
 
 - **保存**: 意図と関係 (依頼文、type、parent、dir、priority、blocked_by、担当 session、PR、waiting_on、status = inbox/queued/running/waiting、epic の kids_done)。閉じたタスク (done / dropped) は保存しない (11 章)。
-- **導出 (保存しない)**: epic の子一覧と進捗 (子の parent から)、running タスクの未完了の待ち先 (blocked_by。session が先に動いていても一覧の補足に出し、session が終了していれば「要確認」ではなく「ブロック中」に寄せる)、session 名 (registry の現在値を優先。SessionStart の link 時点では registry に name が未登録のことがあるため、保存値は fallback)、session の生死・busy/idle (`~/.claude/sessions/*.json`、非公式フォーマット)、ブロック中か (blocked_by の status)、repo 名 (dir の git-common-dir)、プロダクト group (`CLAUDE.local.md` の Plan Group mapping)。
+- **導出 (保存しない)**: epic の子一覧と進捗 (子の parent から)、running タスクの未完了の待ち先 (blocked_by。session が先に動いていても一覧の補足に出し、session が終了していれば「ユーザー確認」「PR確認」ではなく「ブロック中」に寄せる)、session 名 (registry の現在値を優先。SessionStart の link 時点では registry に name が未登録のことがあるため、保存値は fallback)、session の生死・busy/idle (`~/.claude/sessions/*.json`、非公式フォーマット)、ブロック中か (blocked_by の status)、repo 名 (dir の git-common-dir)、プロダクト group (`CLAUDE.local.md` の Plan Group mapping)。
 - **理由**: 導出できる値を保存すると実態とずれる。idle をそのまま「ユーザーの番」と表示するのは近似 (単に作業が終わっただけの idle もある)。
 - **title は人に伝える名前**: 日本語 10-30 字の短い名詞句で、issue 番号・repo 名は入れない (repo は表示時に導出、番号は body)。報告文ではタスクを番号ではなく title で呼ぶ (番号だけではユーザーに伝わらない)。CLI は長さの目安外を警告のみ (adopt の仮 title が session 名になるため拒否しない)、title 変更は旧値を log に残す。
 - **priority は作業の分類**: 1 復旧 (アラート・脆弱性・テスト復旧) / 2 優先 (問い合わせ・レビュー) / 3 目標 (月目標・顧客約束を含む戦略的作業。表示ラベルは「3 月」と読まれないよう「目標」) / 4 その他 (今ではない)。priority は起動の順を決めるだけで、起動できるかどうかは依存 (blocked_by) と日付ゲートだけで決まる (4 も起動可能に並び、順が最後になる)。CLI の既定は、epic の子なら epic の priority (子だけ 4 のままだと、進行中の epic の子だけ順が後ろに回るため。子ごとに変えたいときだけ明示する)、それ以外は 4 (未分類を急ぎ扱いしない)。引き継ぐのは追加時だけで、epic の priority を後から変えても子には波及しない。優先度変更は旧値を log に残す。
@@ -164,7 +164,7 @@
 - **起動モデルは種別で決める**: `launch-spec` が `model` を返す (作業・依頼=sonnet / 分析・epic=opus)。分析は結論の質が成果物そのもので広い視点が効き、件数も少ない。epic は振り分けと進捗管理の堅実さが要る。作業は件数が多くコストを抑える。delegate と GUI はこの値を使う。上書きするのは、タスクの `model` (`claude-task set T-<n> model=<alias>`。設計の判断が要る作業だけ opus にするなど) と、起動時の `model:` の明示だけ。自己修正 (`repair`) のタスクは、積むときに再発の回数で決めたモデルを入れる (5 章)。
 - **モデルの fallback は settings で決める**: `claude/settings.base.json` の `fallbackModel` を `["opus", "fable"]` にし、起動コマンドには渡さない。`t3 thread start` に fallback の指定が無く、settings なら tmux と T3 の両方に効くため。主モデルと同じ候補は飛ばされるので、opus で起動すれば fable へ、fable で起動すれば opus へ落ちる。種別ごとのモデルを変えるときは `modelForType` だけを変えればよい。sonnet の session も混雑時は opus に落ちる。利用上限 (rate limit) では切り替わらない。
 - resume/compact 時は `claude-task id-of-session` で逆引きし、担当タスクを再注入する (adopt 済み session も対象)。
-- SessionEnd では何もしない。session が消えた running タスクは `ls` の「要確認」に出し、done にするかは人が決める。
+- SessionEnd では何もしない。session が消えた running タスクは `ls` の「ユーザー確認」か「PR確認」に出し、done にするかは人が決める (PR がすべて merge 済みなら回収が done にする)。
 - statusLine は `claude-task statusline` が stdin の `session_id` から担当タスクを引き、`line` (`ls --board` と同じ状態判定) の 1 行を出す。表示用に summary / next を別ファイルへ保存する案は、claude-task とずれる二重管理になるため採らない (表示はすべて既存の保存値と導出値から作る)。
 
 - **設計判断 (起動 backend)**:
@@ -230,6 +230,7 @@
 
 ## 12. 一覧のビューと GUI (bin/claude-task-gui)
 
+- **ユーザー確認と PR確認を分ける**: T3 の session は待つ間に終了するので、session の終了だけを状態にすると、merge 待ちの PR に人の対処が要る作業が埋もれる。残っている PR がすべて ready で、回収が人の答え待ちや要確認にしていなければ「PR確認」(人はレビューと merge)、ほかは「ユーザー確認」。PR の状態は枠の計算が残すもの (`pr-last.json`) を読み、一覧では GitHub に聞かない。
 - **ビューは CLI が組み立てる**: 一覧は「構造全体」(区分 → epic とタスク → epic の子) と「起動済み session」(生きた session を最後の応答が新しい順に平らに) の 2 種類。区分・並び・状態ラベル・補足・起動可否・最後の応答時刻は `claude-task ls --board-json` が 1 つのモデルに組み立て、GUI と `ls --board` (Markdown) はそれを描くだけにする。表示する側が区分を組み立てると、同じ規則が複数の場所に分かれるため。規則を変えるときは `claude-task` の `boardModel` だけを直す。
 - **平らな表は持たない**: T3 Code の thread でも GUI と同じ 2 種類を見る (スマホから使う)。`/hadou` が最後に貼る一覧は `ls --board`。引数なしの `ls` (ターミナル向けの状態別) と `--slack` は別の用途として持つ。
 - **T3 では Markdown のリンクだけが移動に使える**: `--board` は locator が T3 の行のタイトルを `[タイトル](t3-thread://...)` にする。HTML に描き直すと、リンクがスマホで遷移できない・戻る操作が一覧に飛ぶなど不便になる。tmux の行はリンクにならず末尾に `tmux` と出し、起動できる行 (`launchable`) は `/hadou <n>` を添える。畳む区分 (完了済み session・保留) は見出しに件数だけ出し、`--expand` で展開する。

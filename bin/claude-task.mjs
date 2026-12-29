@@ -31,7 +31,7 @@
 //                                                 (リマインダー。催促する・done にする・hold_until= で延ばすのいずれかを人が決める)
 //                                    タスクを追加し ID を出力。--waiting-on ありなら waiting、dir 指定ありなら queued、無しなら inbox
 //   claude-task ls [--json|--slack|--board [--expand]|--board-json] [--all-sessions]
-//                                    状態別に一覧 (返事待ち/実行中/要確認/依頼中/起動可能/ブロック中/inbox/タスク外 session)
+//                                    状態別に一覧 (返事待ち/実行中/ユーザー確認/PR確認/依頼中/起動可能/ブロック中/inbox/タスク外 session)
 //                                    --board-json は GUI・--board が描く一覧のビューモデル (区分・並び・状態ラベル・補足・起動可否を CLI が組み立てる):
 //                                    {today, structure: [{title, collapsed, rows}], sessions: [row]}。structure は「構造全体」(区分 → epic と子)、
 //                                    sessions は生きた session を最後の応答が新しい順に平らに並べたもの。row は {key, task, title, sub, priority, kind,
@@ -824,6 +824,7 @@ async function enriched({ repos = 'all' } = {}) {
   const nowe = epochNow();
 
   const tasks = raw.map(norm);
+  const reviewOf = reviewReader();
   const st = new Map(tasks.map(t => [t.id, t.status]));
   const linked = tasks.filter(t => t.session_id !== '').map(t => t.session_id ?? null);
   const all = tasks.map(t => {
@@ -849,6 +850,7 @@ async function enriched({ repos = 'all' } = {}) {
       session_cwd: alt(s?.cwd, ''),
       gate: gateOf(t, td),
       gate_note: gateNoteOf(t, td),
+      review: t.status === 'running' ? reviewOf(t) : '',
     };
   });
   const isLinked = i => linked.some(x => jqEq(x, i));
@@ -897,6 +899,21 @@ function dwidth(s) {
 }
 function pad(s, w) { const n = w - dwidth(s); return n > 0 ? s + ' '.repeat(n) : s; }
 
+// session が動いていない running の作業で、人がすること。PR 確認 = 残っている PR がすべて ready の open で、レビューと merge を待つ。
+// ユーザー確認 = ほか (PR が無い・draft・merge されず close・状態が未取得、回収が人の答え待ちか要確認にしたもの)。
+// 一覧は何度も読み直されるので GitHub には聞かず、枠の計算と回収が残した状態を読む
+function reviewReader() {
+  const read = f => { try { return readJson(f); } catch { return {}; } };
+  const prs = read(prLastFile());
+  const holds = new Set(Object.values(read(collectStateFile())).filter(v => v?.hold).map(v => v.id));
+  return t => {
+    if (holds.has(t.id) || openHumans(t).size) return 'ユーザー確認';
+    const all = words((t.prs ?? []).map(jqRaw)).map(r => prs[r]);
+    const rest = all.filter(p => p?.merged !== true);
+    return rest.length && rest.every(p => p?.state === 'OPEN' && p.draft === false) ? 'PR確認' : 'ユーザー確認';
+  };
+}
+
 // 日付ゲート (gate) は、session が生きている running (返事待ち / 実行中) 以外のすべてに優先する
 const gated = t => t.gate !== '' && (t.status !== 'running' || t.live === 'exited' || t.live === '');
 const LIVE_ON = ['idle', 'waiting', 'busy'];
@@ -912,7 +929,7 @@ function stateOf(t, titles) {
   if (t.gate === 'start') return [4.5, '開始待ち', t.gate_note];
   if (t.gate === 'hold') return [4.6, '保留中', t.gate_note];
   // session が終了していて待ち先が残っているものは、確認より先に待ち先の完了が要るためブロック中に寄せる
-  if (t.status === 'running') return blk ? [4, 'ブロック中', bl] : [1, '要確認 (session 終了)', ''];
+  if (t.status === 'running') return blk ? [4, 'ブロック中', bl] : [t.review === 'PR確認' ? 1.5 : 1, t.review, ''];
   if (t.status === 'waiting') return [2.5, '依頼中', t.waiting_on !== '' ? s0(t.waiting_on) + ' 待ち' : '相手待ち'];
   if ((t.status === 'queued' || t.status === 'inbox') && blk) return [4, 'ブロック中', bl];
   // epic の「起動可能」は着手可ではなく、振り分け・進捗の親 session が未起動という意味なので分ける
@@ -4244,7 +4261,8 @@ function lsTable(e) {
     ['保留期限到来 (要判断: 催促する / done / hold_until= で延ばす)', sortBy(h.filter(t => t.gate === 'due'), t => [t.hold_until, t.priority]).map(row)],
     ['返事待ち (idle/waiting)', sortBy(tl.filter(t => t.status === 'running' && (t.live === 'idle' || t.live === 'waiting')), pc).map(row)],
     ['実行中 (busy)', sortBy(tl.filter(t => t.status === 'running' && !insideLive(t)), pc).map(row)],
-    ['要確認 (session 終了済み / 未紐付けの running)', tl.filter(t => t.status === 'running' && exitedOrNone(t) && t.blocking.length === 0).map(row)],
+    ['ユーザー確認 (session 終了済み / 未紐付けの running で、人の判断や対処が要る)', tl.filter(t => t.status === 'running' && exitedOrNone(t) && t.blocking.length === 0 && t.review === 'ユーザー確認').map(row)],
+    ['PR確認 (session 終了済み。ready の PR のレビューと merge 待ち)', tl.filter(t => t.status === 'running' && exitedOrNone(t) && t.blocking.length === 0 && t.review === 'PR確認').map(row)],
     ['依頼中 (相手待ち)', sortBy(tl.filter(t => t.status === 'waiting'), pc).map(row)],
     ['起動可能', sortBy(tl.filter(t => t.status === 'queued' && t.type !== 'epic' && t.blocking.length === 0), pc).map(row)],
     ['epic (親 session 未起動。/hadou <n> で振り分け・進捗の親 session を起動)', sortBy(tl.filter(t => t.status === 'queued' && t.type === 'epic' && t.blocking.length === 0), pc).map(row)],
