@@ -10,6 +10,9 @@ rem ------------------------------
   call :MKLINK .\vim\.ideavimrc .ideavimrc
   call :MKLINK .\vim\.vscodevimrc .vscodevimrc
 
+  rem copy .fern_bookmark.json
+  call :COPY_NOT_EXISTS .\vim\.fern_bookmark.json .fern_bookmark.json
+
   rem mklink dir
   if exist ".\vim\.vim" (
     if not exist "%USERPROFILE%\.vim" ( mkdir "%USERPROFILE%\.vim" )
@@ -41,4 +44,16 @@ rem ------------------------------
 
   set f_link=
   set f_dir=
+exit /b
+
+rem ------------------------------
+:COPY_NOT_EXISTS
+  set f_dest=%USERPROFILE%\%~2
+  set f_src=%~dpnx1
+
+  if exist "%f_dest%" ( exit /b )
+  copy "%f_src%" "%f_dest%"
+
+  set f_dest=
+  set f_src=
 exit /b

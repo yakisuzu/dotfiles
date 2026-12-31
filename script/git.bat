@@ -13,6 +13,9 @@ rem ------------------------------
   for %%i in (.\git\.gitconfig_*) do (
     call :MKCP %%i
   )
+  for %%i in (.\git\.gitignore_*) do (
+    call :MKCP %%i
+  )
 exit /b
 
 rem ------------------------------

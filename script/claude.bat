@@ -28,6 +28,9 @@ rem ------------------------------
 
   rem copy CLAUDE.local.md
   call :COPY_NOT_EXISTS .\claude\CLAUDE.local.md .claude\CLAUDE.local.md
+
+  rem copy local.json
+  call :COPY_NOT_EXISTS .\claude\local.json .claude\local.json
 exit /b
 
 rem ------------------------------
