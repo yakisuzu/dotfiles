@@ -104,13 +104,13 @@ echo --------------------
 echo init codex
 mkdir -p "$HOME/.codex"
 COPY_NOT_EXISTS "$PWD/codex/config.toml" "$HOME/.codex/config.toml"
-LINK_OVERRIDE "$PWD/agents/AGENTS.md" "$HOME/.codex/AGENTS.md"
+LINK_OVERRIDE "$PWD/codex/AGENTS.md" "$HOME/.codex/AGENTS.md"
 
 echo --------------------
 echo init agy
 mkdir -p "$HOME/.gemini/config"
 LINK_OVERRIDE "$PWD/agy/hooks.json" "$HOME/.gemini/config/hooks.json"
-LINK_OVERRIDE "$PWD/agents/AGENTS.md" "$HOME/.gemini/GEMINI.md"
+LINK_OVERRIDE "$PWD/agy/GEMINI.md" "$HOME/.gemini/GEMINI.md"
 
 # T3 Code の workflow 定義 (claude-task の定期実行)。ファイル単位のリンクだと編集しても T3 が読み直さないので、フォルダごとリンクする
 mkdir -p "$HOME/.t3"
